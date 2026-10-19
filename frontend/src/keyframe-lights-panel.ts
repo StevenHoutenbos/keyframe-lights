@@ -20,7 +20,7 @@ import {
   validateGroup,
 } from "./api";
 import { newGroup } from "./defaults";
-import { icon, mdiArrowLeft, mdiMenu } from "./icons";
+import { icon, mdiArrowLeft, mdiHomeOutline, mdiMenu } from "./icons";
 import { sharedStyles } from "./styles";
 import type {
   Config,
@@ -46,8 +46,10 @@ import {
 
 import "./components/kl-groups-view";
 import "./components/kl-group-editor";
+import "./components/kl-house-view";
+import type { KlHouseView } from "./components/kl-house-view";
 
-type View = { name: "groups" } | { name: "group" };
+type View = { name: "groups" } | { name: "group" } | { name: "house" };
 
 interface Toast extends ToastDetail {
   id: number;
@@ -111,6 +113,26 @@ export class KeyframeLightsPanel extends LitElement {
 
   private get _dirty(): boolean {
     return !!this._draft && (this._isNew || JSON.stringify(this._draft) !== this._original);
+  }
+
+  /** Unsaved keyframe moves in the house overview. */
+  private get _houseDirty(): boolean {
+    return this._view.name === "house" && !!(this.renderRoot?.querySelector("kl-house-view") as KlHouseView | null)?.dirty;
+  }
+
+  /** Leave the house overview, after confirming when it has unsaved changes. */
+  private async _leaveHouse(go: () => void) {
+    if (this._houseDirty) {
+      const ok = await this._ask({
+        heading: "Discard unsaved changes?",
+        message: "Keyframes you moved in the house overview have not been saved.",
+        confirmLabel: "Discard",
+        cancelLabel: "Keep editing",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    go();
   }
 
   // --- data -------------------------------------------------------------------
@@ -202,7 +224,12 @@ export class KeyframeLightsPanel extends LitElement {
     this._view = { name: "groups" };
   }
 
-  private _back = () => this._guard(() => this._toList());
+  private _back = () =>
+    this._view.name === "house" ? this._leaveHouse(() => this._toList()) : this._guard(() => this._toList());
+
+  private _openHouse = () => {
+    this._view = { name: "house" };
+  };
 
   private _discard = async () => {
     if (!this._draft) return;
@@ -326,6 +353,7 @@ export class KeyframeLightsPanel extends LitElement {
 
   protected override render() {
     const editing = this._view.name === "group" && this._draft;
+    const house = this._view.name === "house";
     const errors = this._issues.filter(isError).length;
     const saveBlocked = !this._dirty || this._saving || hasErrors(this._issues);
     return html`
@@ -336,13 +364,13 @@ export class KeyframeLightsPanel extends LitElement {
                 ${icon(mdiMenu)}
               </button>`
             : nothing}
-          ${editing
+          ${editing || house
             ? html`<button class="icon-btn" @click=${this._back} aria-label="Back to Light Groups" title="Back">
                 ${icon(mdiArrowLeft)}
               </button>`
             : nothing}
           <h1 class="title">
-            ${editing ? this._draft!.name || "Unnamed Light Group" : this.panel?.title || "Keyframe Lights"}
+            ${editing ? this._draft!.name || "Unnamed Light Group" : house ? "Whole house" : this.panel?.title || "Keyframe Lights"}
             ${editing && this._dirty ? html`<span class="dirty" title="Unsaved changes">● <span>Unsaved</span></span>` : nothing}
           </h1>
           ${editing
@@ -357,6 +385,11 @@ export class KeyframeLightsPanel extends LitElement {
                   ${this._saving ? "Saving…" : "Save"}
                 </button>
               `
+            : nothing}
+          ${!editing && !house && this._config && Object.keys(this._config.groups).length
+            ? html`<button class="btn tb" @click=${this._openHouse} title="All Light Groups on one timeline">
+                ${icon(mdiHomeOutline, 18)}<span class="tb-label">Whole house</span>
+              </button>`
             : nothing}
         </header>
         <main class="content">${this._renderContent()}</main>
@@ -398,6 +431,23 @@ export class KeyframeLightsPanel extends LitElement {
         }}
         @delete-group=${() => this._deleteGroup(this._draft!.id)}
       ></kl-group-editor>`;
+    }
+    if (this._view.name === "house") {
+      return html`<kl-house-view
+        class="wrap"
+        .hass=${this.hass}
+        .config=${this._config}
+        .lights=${this._lights}
+        .status=${this._status}
+        .location=${this._location}
+        .narrow=${this.narrow}
+        @open-group=${(ev: CustomEvent<string>) =>
+          this._leaveHouse(() => {
+            const group = this._config?.groups[ev.detail];
+            if (group) this._openGroup(group);
+          })}
+        @config-saved=${() => this._load()}
+      ></kl-house-view>`;
     }
     return html`<kl-groups-view
       class="wrap"
@@ -504,6 +554,9 @@ export class KeyframeLightsPanel extends LitElement {
       }
       :host([narrow]) .btn.tb {
         padding: 0 10px;
+      }
+      :host([narrow]) .tb-label {
+        display: none;
       }
       .content {
         flex: 1 1 auto;
