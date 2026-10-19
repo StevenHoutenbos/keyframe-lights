@@ -1,0 +1,26 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Keyframe Lights",
+        "description": "Set up Keyframe Lights. Light Groups, Scenes and Timelines are created in the Keyframe Lights panel in the sidebar."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Already configured. Only a single configuration possible."
+    }
+  },
+  "entity": {
+    "switch": {
+      "timeline_pause": {
+        "name": "Timeline"
+      }
+    }
+  },
+  "issues": {
+    "timeline_overlap": {
+      "title": "Timeline of {group} needs fixing",
+      "description": "Since the home location changed, keyframes of the Light Group {group} no longer fit their Timeline:\n\n{details}\n\nUntil you fix the Timeline in the Keyframe Lights panel, the affected Solar Keyframes are pinned next to their neighbours so the keyframe order is kept."
+    }
+  }
+}

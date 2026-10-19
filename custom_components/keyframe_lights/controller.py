@@ -1,0 +1,669 @@
+"""One controller per Light Group: drives its lights along the Active Timeline.
+
+Owns the group's runtime state (on/off, Dimmer Level, Manual Hold, Timeline Pause)
+and runs the update loop described in docs/plan.md ▸ Runtime behaviour. All maths
+comes from the engine; this module only decides *when* to evaluate and send.
+
+Manual Change detection is described in docs/adr/0002-manual-change-detection.md.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import OrderedDict
+from collections.abc import Callable, Coroutine, Iterable
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.const import ATTR_ENTITY_ID, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import (
+    CALLBACK_TYPE,
+    Context,
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    State,
+    callback,
+)
+from homeassistant.helpers.event import (
+    async_track_point_in_utc_time,
+    async_track_state_change_event,
+    async_track_time_interval,
+)
+from homeassistant.util import dt as dt_util
+
+from .engine import dimmer as dimmer_engine
+from .engine import evaluate, throttle
+from .engine import scene as scene_engine
+from .engine.model import (
+    DimmerState,
+    Frame,
+    HoldPolicy,
+    LightGroup,
+    LightSetting,
+    ResolvedKeyframe,
+    Segment,
+    TransitionKind,
+)
+
+if TYPE_CHECKING:
+    from .runtime import KeyframeLightsRuntime
+
+_LOGGER = logging.getLogger(__name__)
+
+# Regular updates to a group's lights are spread over this many seconds.
+STAGGER_WINDOW_S = 1.0
+# Transition for commands that must take effect now (Group Light, Auto On, Enforce,
+# a light rejoining after being unavailable) unless a Fade dictates its own.
+IMMEDIATE_TRANSITION_S = 1.0
+# After a command's transition should have finished, how long to keep treating
+# intermediate state reports as the light still catching up.
+SETTLE_GRACE_S = 5.0
+# During a transition, a reported brightness this far (percentage points) outside
+# the from/to envelope is a Manual Change.
+IN_FLIGHT_BRIGHTNESS_TOLERANCE = 3.0
+# How many of our own Context ids to remember.
+MAX_CONTEXTS = 512
+
+_NOT_THERE = (STATE_UNAVAILABLE, STATE_UNKNOWN)
+OFF = LightSetting(on=False)
+
+
+def occurrence_key(rk: ResolvedKeyframe) -> str:
+    """Identifies one occurrence of a keyframe (that keyframe on that day)."""
+    return f"{rk.timeline_id}/{rk.keyframe.id}/{rk.at.isoformat()}"
+
+
+def transition_start(segment: Segment) -> datetime:
+    """When the Transition into segment.next starts: Blend at previous.at, Fade at
+    fade start (clipped to the gap)."""
+    transition = segment.next.keyframe.transition
+    if transition.kind == TransitionKind.FADE:
+        return max(segment.previous.at, segment.next.at - timedelta(minutes=transition.fade_minutes))
+    return segment.previous.at
+
+
+def _as_reported(setting: LightSetting) -> LightSetting:
+    """What a light reports after being sent `setting`: HA stores brightness in 255
+    steps, which at the low end is more than the visibility threshold."""
+    if not setting.on or setting.brightness is None:
+        return setting
+    level = max(1, round(setting.brightness * 255 / 100))
+    return replace(setting, brightness=level / 255 * 100)
+
+
+@dataclass
+class RestoreData:
+    """Runtime state kept across restarts (via the Group Light's RestoreEntity)."""
+
+    is_on: bool = False
+    dimmer_position: float = 0.0
+    held_group: bool = False
+    held_lights: list[str] = field(default_factory=list)
+    last_auto_on: str | None = None
+    last_arrival: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "is_on": self.is_on,
+            "dimmer_position": self.dimmer_position,
+            "held_group": self.held_group,
+            "held_lights": list(self.held_lights),
+            "last_auto_on": self.last_auto_on,
+            "last_arrival": self.last_arrival,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RestoreData:
+        return cls(
+            is_on=bool(data.get("is_on", False)),
+            dimmer_position=float(data.get("dimmer_position", 0.0)),
+            held_group=bool(data.get("held_group", False)),
+            held_lights=list(data.get("held_lights", [])),
+            last_auto_on=data.get("last_auto_on"),
+            last_arrival=data.get("last_arrival"),
+        )
+
+
+@dataclass
+class _Command:
+    entity_id: str
+    service: str
+    data: dict[str, Any]
+
+
+class GroupController:
+    """Drives one Light Group. Created and owned by KeyframeLightsRuntime."""
+
+    def __init__(self, hass: HomeAssistant, runtime: KeyframeLightsRuntime, group: LightGroup) -> None:
+        self.hass = hass
+        self._runtime = runtime
+        self.group = group
+
+        # Group state
+        self.is_on = False
+        self.paused = False
+        self.dimmer = DimmerState()
+        self.held_group = False
+        self.held_lights: set[str] = set()
+        self.frame: Frame | None = None
+        self.override_timeline_id: str | None = None  # v1.2 Active Timeline select
+        self.override_day = None
+        self._last_auto_on: str | None = None
+        self._last_arrival: str | None = None
+
+        # Per-light bookkeeping
+        self._last_sent: dict[str, LightSetting] = {}
+        self._flight_from: dict[str, LightSetting] = {}
+        self._in_flight_until: dict[str, datetime] = {}
+        self._contexts: OrderedDict[str, None] = OrderedDict()
+
+        self._restored = False
+        self._started = False
+        self._listeners: list[Callable[[], None]] = []
+        self._unsub_interval: CALLBACK_TYPE | None = None
+        self._unsub_state: CALLBACK_TYPE | None = None
+        self._unsub_point: CALLBACK_TYPE | None = None
+        self._tasks: set[asyncio.Task] = set()
+        self._stagger_task: asyncio.Task | None = None
+        self._stagger_pending: set[str] = set()
+
+    # --- lifecycle -----------------------------------------------------------
+
+    @callback
+    def async_restore(self, data: RestoreData | None = None, *, paused: bool | None = None) -> None:
+        """Apply state restored by the entities. Ignored once the loop is running
+        (e.g. an entity added after the group was created at runtime)."""
+        if self._started:
+            return
+        if data is not None:
+            self._restored = True
+            self.is_on = data.is_on
+            self.dimmer = DimmerState(position=data.dimmer_position)
+            self.held_group = data.held_group
+            self.held_lights = set(data.held_lights) & set(self.group.lights)
+            self._last_auto_on = data.last_auto_on
+            self._last_arrival = data.last_arrival
+        if paused is not None:
+            self.paused = paused
+
+    def restore_data(self) -> RestoreData:
+        return RestoreData(
+            is_on=self.is_on,
+            dimmer_position=self.dimmer.position,
+            held_group=self.held_group,
+            held_lights=sorted(self.held_lights),
+            last_auto_on=self._last_auto_on,
+            last_arrival=self._last_arrival,
+        )
+
+    @callback
+    def async_start(self) -> None:
+        if self._started:
+            return
+        if not self._restored:
+            # A brand-new group starts in whatever state its lights are in.
+            self.is_on = any(self._light_state(eid) == STATE_ON for eid in self.group.lights)
+        self._started = True
+        self._subscribe()
+        self._async_tick()
+
+    @callback
+    def async_stop(self) -> None:
+        self._started = False
+        for unsub in (self._unsub_interval, self._unsub_state, self._unsub_point):
+            if unsub is not None:
+                unsub()
+        self._unsub_interval = self._unsub_state = self._unsub_point = None
+        for task in list(self._tasks):
+            task.cancel()
+        self._tasks.clear()
+        self._stagger_task = None
+
+    @callback
+    def async_update_group(self, group: LightGroup) -> None:
+        """A new version of the group was saved; keep runtime state."""
+        removed = set(self.group.lights) - set(group.lights)
+        self.group = group
+        for eid in removed:
+            self._forget_light(eid)
+            self.held_lights.discard(eid)
+        if self._started:
+            self._subscribe()
+            self._async_tick()
+        self._notify()
+
+    def _subscribe(self) -> None:
+        if self._unsub_interval is not None:
+            self._unsub_interval()
+        if self._unsub_state is not None:
+            self._unsub_state()
+        interval = timedelta(seconds=max(1, self.group.update_interval_s))
+        self._unsub_interval = async_track_time_interval(
+            self.hass, self._async_interval, interval, name=f"keyframe_lights {self.group.id} update"
+        )
+        self._unsub_state = async_track_state_change_event(
+            self.hass, list(self.group.lights), self._async_member_changed
+        )
+
+    # --- listeners -----------------------------------------------------------
+
+    @callback
+    def async_add_listener(self, listener: Callable[[], None]) -> CALLBACK_TYPE:
+        self._listeners.append(listener)
+
+        @callback
+        def _remove() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return _remove
+
+    @callback
+    def _notify(self) -> None:
+        for listener in list(self._listeners):
+            listener()
+
+    # --- status ----------------------------------------------------------------
+
+    @property
+    def displayed_brightness(self) -> float | None:
+        if self.frame is None:
+            return None
+        try:
+            return dimmer_engine.displayed_brightness(self.frame, self.dimmer)
+        except Exception:
+            _LOGGER.exception("displayed_brightness failed for %s", self.group.id)
+            return None
+
+    @property
+    def active_timeline_id(self) -> str | None:
+        return self.frame.segment.previous.timeline_id if self.frame else None
+
+    @property
+    def previous_keyframe_id(self) -> str | None:
+        return self.frame.segment.previous.keyframe.id if self.frame else None
+
+    @property
+    def next_keyframe_id(self) -> str | None:
+        return self.frame.segment.next.keyframe.id if self.frame else None
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "is_on": self.is_on,
+            "paused": self.paused,
+            "dimmer_position": self.dimmer.position,
+            "displayed_brightness": self.displayed_brightness,
+            "manual_hold": {"group": self.held_group, "lights": sorted(self.held_lights)},
+            "active_timeline_id": self.active_timeline_id,
+            "previous_keyframe_id": self.previous_keyframe_id,
+            "next_keyframe_id": self.next_keyframe_id,
+            "previewing": False,
+        }
+
+    # --- Group Light / Timeline Pause ----------------------------------------
+
+    async def async_turn_on(
+        self, brightness_pct: float | None = None, transition: float | None = None, context: Context | None = None
+    ) -> None:
+        """Group Light turned on or dimmed. Hands every light back to the Timeline."""
+        now = dt_util.now()
+        frame = self._evaluate(now)
+        if not self.is_on:
+            self.is_on = True
+            self.dimmer = DimmerState()  # Dimmer Reset when switched back on
+        if brightness_pct is not None and frame is not None:
+            self.dimmer = dimmer_engine.state_for_requested_brightness(frame, brightness_pct)
+        self._release_holds()
+        await self._async_apply_now(now, transition, context=context)
+        self._notify()
+
+    async def async_turn_off(self, transition: float | None = None, context: Context | None = None) -> None:
+        """Group Light turned off: all members off; the Timeline keeps evaluating."""
+        self.is_on = False
+        self._release_holds()
+        self._cancel_stagger()
+        t = IMMEDIATE_TRANSITION_S if transition is None else transition
+        ids = [eid for eid in self.group.lights if self._available(eid)]
+        commands = [self._command(eid, OFF, t) for eid in ids]
+        await self._async_send_now(commands, t, parent=context)
+        self._notify()
+
+    async def async_set_paused(self, paused: bool) -> None:
+        """Timeline Pause. Resuming catches the lights up straight away."""
+        if self.paused == paused:
+            return
+        self.paused = paused
+        if not paused:
+            self._async_tick()
+        self._notify()
+
+    # --- update loop -----------------------------------------------------------
+
+    @callback
+    def async_refresh(self) -> None:
+        """Evaluate now (e.g. after the home location changed)."""
+        self._async_tick()
+
+    @callback
+    def _async_interval(self, _now: datetime) -> None:
+        self._async_tick()
+
+    @callback
+    def _async_point(self, _now: datetime) -> None:
+        self._unsub_point = None
+        self._async_tick()
+
+    def _evaluate(self, now: datetime) -> Frame | None:
+        caps = {eid: self._runtime.capabilities(eid) for eid in self.group.lights}
+        try:
+            self.frame = evaluate.evaluate_group(
+                self.group,
+                now,
+                self._runtime.location,
+                caps,
+                self.override_timeline_id,
+                self.override_day,
+            )
+        except Exception:
+            _LOGGER.exception("Evaluating Light Group %s failed", self.group.id)
+            self.frame = None
+        return self.frame
+
+    @callback
+    def _async_tick(self) -> None:
+        if not self._started:
+            return
+        now = dt_util.now()
+        frame = self._evaluate(now)
+        if frame is not None:
+            self._handle_arrival(frame)
+            driving = not self.paused and not self._handle_auto_on(frame, now)
+            if driving and self.is_on and not self.held_group:
+                self._update_lights(now)
+            self._schedule_next_event(frame.segment, now)
+        self._notify()
+
+    def _handle_arrival(self, frame: Frame) -> None:
+        """Reset Dimmer at keyframe arrival: Dimmer Reset + release all Manual Holds."""
+        previous = frame.segment.previous
+        key = occurrence_key(previous)
+        if key == self._last_arrival:
+            return
+        self._last_arrival = key
+        if previous.keyframe.reset_dimmer:
+            _LOGGER.debug("%s: keyframe %s resets the dimmer", self.group.id, previous.keyframe.id)
+            self.dimmer = DimmerState()
+            self._release_holds()
+
+    def _handle_auto_on(self, frame: Frame, now: datetime) -> bool:
+        """Auto On once per occurrence of the arriving keyframe. True when it fired."""
+        segment = frame.segment
+        if not segment.next.keyframe.auto_on or now < transition_start(segment):
+            return False
+        key = occurrence_key(segment.next)
+        if key == self._last_auto_on:
+            return False
+        self._last_auto_on = key
+        if self.is_on:
+            return False
+        _LOGGER.debug("%s: Auto On for keyframe %s", self.group.id, segment.next.keyframe.id)
+        self.is_on = True
+        self.dimmer = DimmerState()
+        self._release_holds()
+        self._track(self._async_apply_now(now, None))
+        return True
+
+    def _targets(self, now: datetime) -> tuple[Frame, float, bool] | None:
+        """(targets after the dimmer, transition seconds, in_fade).
+
+        Inside a Fade the light gets the Fade's end state once, with the remaining
+        Fade time as its transition, so the bulb performs the Fade itself.
+        """
+        frame = self.frame
+        if frame is None:
+            return None
+        segment = frame.segment
+        if segment.next.keyframe.transition.kind == TransitionKind.FADE and (
+            transition_start(segment) <= now < segment.next.at
+        ):
+            caps = {eid: self._runtime.capabilities(eid) for eid in self.group.lights}
+            end = evaluate.frame_for_segment(self.group, segment, segment.next.at, caps)
+            remaining = (segment.next.at - now).total_seconds()
+            return dimmer_engine.apply_dimmer(end, self.dimmer, self.group), max(0.0, remaining), True
+        targets = dimmer_engine.apply_dimmer(frame, self.dimmer, self.group)
+        return targets, float(self.group.update_interval_s), False
+
+    def _update_lights(self, now: datetime) -> None:
+        """Regular update: send visible changes, staggered (Fades go immediately)."""
+        result = self._targets(now)
+        if result is None:
+            return
+        targets, transition_s, in_fade = result
+        self._cancel_stagger()
+        commands = []
+        for eid in self.group.lights:
+            if eid in self.held_lights or not self._available(eid):
+                continue
+            target = targets.lights.get(eid)
+            if target is None or not throttle.is_visible_change(self._last_sent.get(eid), target):
+                continue
+            commands.append(self._command(eid, target, transition_s))
+        if not commands:
+            return
+        if in_fade:
+            self._track(self._async_send_now(commands, transition_s))
+        else:
+            self._stagger_task = self._track(self._async_send_staggered(commands, transition_s))
+
+    async def _async_apply_now(
+        self,
+        now: datetime,
+        transition: float | None,
+        entity_ids: Iterable[str] | None = None,
+        context: Context | None = None,
+    ) -> None:
+        """Send the current targets right away to the given (default: all available,
+        not held) lights, whether or not they changed visibly."""
+        result = self._targets(now)
+        if result is None:
+            return
+        targets, transition_s, in_fade = result
+        if not in_fade:
+            transition_s = IMMEDIATE_TRANSITION_S if transition is None else transition
+        # A staggered update still in progress is superseded; lights it had not
+        # reached yet get their turn at the next update.
+        self._cancel_stagger()
+        ids = list(self.group.lights) if entity_ids is None else list(entity_ids)
+        commands = [
+            self._command(eid, targets.lights[eid], transition_s)
+            for eid in ids
+            if eid in targets.lights and eid not in self.held_lights and self._available(eid)
+        ]
+        await self._async_send_now(commands, transition_s, parent=context)
+
+    def _schedule_next_event(self, segment: Segment, now: datetime) -> None:
+        """Wake up exactly at the next Fade start or keyframe arrival."""
+        if self._unsub_point is not None:
+            self._unsub_point()
+            self._unsub_point = None
+        candidates = [segment.next.at, transition_start(segment)]
+        upcoming = [t for t in candidates if t > now]
+        if upcoming:
+            self._unsub_point = async_track_point_in_utc_time(
+                self.hass, self._async_point, dt_util.as_utc(min(upcoming))
+            )
+
+    # --- sending ---------------------------------------------------------------
+
+    def _command(self, eid: str, target: LightSetting, transition_s: float) -> _Command:
+        service, data = throttle.service_call(target, self._runtime.capabilities(eid), transition_s)
+        state = self.hass.states.get(eid)
+        self._flight_from[eid] = (
+            self._observed(state) if state is not None else self._last_sent.get(eid, target)
+        )
+        self._last_sent[eid] = target
+        return _Command(eid, service, data)
+
+    def _new_context(self, parent: Context | None = None) -> Context:
+        context = Context(parent_id=parent.id if parent else None)
+        self._contexts[context.id] = None
+        while len(self._contexts) > MAX_CONTEXTS:
+            self._contexts.popitem(last=False)
+        return context
+
+    def _is_ours(self, context: Context | None) -> bool:
+        if context is None:
+            return False
+        return context.id in self._contexts or (
+            context.parent_id is not None and context.parent_id in self._contexts
+        )
+
+    def _mark_in_flight(self, eid: str, delay_s: float, transition_s: float) -> None:
+        self._in_flight_until[eid] = dt_util.utcnow() + timedelta(
+            seconds=delay_s + transition_s + SETTLE_GRACE_S
+        )
+
+    async def _async_send_now(
+        self, commands: list[_Command], transition_s: float, parent: Context | None = None
+    ) -> None:
+        if not commands:
+            return
+        context = self._new_context(parent)
+        for command in commands:
+            self._mark_in_flight(command.entity_id, 0.0, transition_s)
+        await asyncio.gather(*(self._async_call(command, context) for command in commands))
+
+    async def _async_send_staggered(self, commands: list[_Command], transition_s: float) -> None:
+        context = self._new_context()
+        step = STAGGER_WINDOW_S / len(commands)
+        for index, command in enumerate(commands):
+            self._mark_in_flight(command.entity_id, index * step, transition_s)
+        self._stagger_pending = {command.entity_id for command in commands}
+        for index, command in enumerate(commands):
+            if index and step > 0:
+                await asyncio.sleep(step)
+            self._stagger_pending.discard(command.entity_id)
+            self._track(self._async_call(command, context))
+
+    async def _async_call(self, command: _Command, context: Context) -> None:
+        try:
+            await self.hass.services.async_call(
+                "light",
+                command.service,
+                {**command.data, ATTR_ENTITY_ID: command.entity_id},
+                blocking=True,
+                context=context,
+            )
+        except Exception as err:  # noqa: BLE001 - one bad light must not stop the group
+            _LOGGER.warning(
+                "Keyframe Lights could not send %s to %s: %s", command.service, command.entity_id, err
+            )
+
+    def _track(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task:
+        task = self.hass.async_create_task(coro, f"keyframe_lights {self.group.id}", eager_start=True)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    def _cancel_stagger(self) -> None:
+        if self._stagger_task is not None and not self._stagger_task.done():
+            self._stagger_task.cancel()
+            # Not sent after all: forget them so the next update sends them again.
+            for eid in self._stagger_pending:
+                self._forget_light(eid)
+        self._stagger_pending = set()
+        self._stagger_task = None
+
+    # --- member lights -----------------------------------------------------------
+
+    def _light_state(self, eid: str) -> str | None:
+        state = self.hass.states.get(eid)
+        return None if state is None else state.state
+
+    def _available(self, eid: str) -> bool:
+        return self._light_state(eid) not in (None, *_NOT_THERE)
+
+    @staticmethod
+    def _observed(state: State) -> LightSetting:
+        if state.state in _NOT_THERE:
+            return OFF
+        return scene_engine.capture_light_setting(state.state, dict(state.attributes))
+
+    def _forget_light(self, eid: str) -> None:
+        self._last_sent.pop(eid, None)
+        self._flight_from.pop(eid, None)
+        self._in_flight_until.pop(eid, None)
+
+    def _release_holds(self) -> None:
+        self.held_group = False
+        self.held_lights.clear()
+
+    @callback
+    def _async_member_changed(self, event: Event[EventStateChangedData]) -> None:
+        eid = event.data["entity_id"]
+        new: State | None = event.data["new_state"]
+        old: State | None = event.data["old_state"]
+        if eid not in self.group.lights or not self._started:
+            return
+        if new is None or new.state in _NOT_THERE:
+            # Unavailable (e.g. switched off at the wall) is not a Manual Change.
+            self._forget_light(eid)
+            return
+        if old is None or old.state in _NOT_THERE:
+            self._async_light_returned(eid)
+            return
+        if self._is_ours(event.context):
+            return
+        if not self.is_on or self.paused or self.held_group or eid in self.held_lights:
+            return  # the Timeline is not driving this light right now
+        last = self._last_sent.get(eid)
+        if last is None:
+            return
+        if self._deviates(eid, last, self._observed(new)):
+            self._async_manual_change(eid)
+
+    def _deviates(self, eid: str, last: LightSetting, observed: LightSetting) -> bool:
+        until = self._in_flight_until.get(eid)
+        if until is None or dt_util.utcnow() >= until:
+            return throttle.is_visible_change(_as_reported(last), observed)
+        # Still transitioning: intermediate reports between where the light came
+        # from and where we sent it are expected. Only a contradicting on/off or a
+        # brightness outside that envelope counts; colour is ignored meanwhile.
+        start = self._flight_from.get(eid, last)
+        if bool(observed.on) not in {bool(start.on), bool(last.on)}:
+            return True
+        if not observed.on:
+            return False
+        ends = [(s.brightness or 0.0) if s.on else 0.0 for s in (start, last)]
+        brightness = observed.brightness if observed.brightness is not None else 100.0
+        return not (
+            min(ends) - IN_FLIGHT_BRIGHTNESS_TOLERANCE <= brightness <= max(ends) + IN_FLIGHT_BRIGHTNESS_TOLERANCE
+        )
+
+    @callback
+    def _async_manual_change(self, eid: str) -> None:
+        policy = self.group.hold_policy
+        _LOGGER.debug("%s: Manual Change on %s (%s)", self.group.id, eid, policy)
+        if policy == HoldPolicy.ENFORCE:
+            now = dt_util.now()
+            self._evaluate(now)
+            self._track(self._async_apply_now(now, None, [eid]))
+        elif policy == HoldPolicy.HOLD_LIGHT:
+            self.held_lights.add(eid)
+        else:
+            self.held_group = True
+        self._notify()
+
+    @callback
+    def _async_light_returned(self, eid: str) -> None:
+        """A light came back from unavailable: it rejoins the Timeline without Manual Hold."""
+        self._forget_light(eid)
+        self.held_lights.discard(eid)
+        if self.is_on and not self.paused and not self.held_group:
+            now = dt_util.now()
+            if self._evaluate(now) is not None:
+                self._track(self._async_apply_now(now, None, [eid]))
+        self._notify()
