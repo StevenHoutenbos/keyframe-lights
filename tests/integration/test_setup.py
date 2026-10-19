@@ -86,6 +86,44 @@ async def test_saving_and_deleting_groups_adds_and_removes_entities(
     assert runtime.status() == {}
 
 
+async def test_group_device_lookup_avoids_deprecated_api(
+    hass: HomeAssistant, config_entry, lights, monkeypatch
+) -> None:
+    """Regression: HA 2026.10 reports async_get_device and async_update_device(
+    remove_config_entry_id=...) as deprecated (breaking in 2027.8). Use the per-entry
+    lookup when HA has it, and remove (not detach) a deleted group's device."""
+    runtime = await setup_integration(hass, config_entry)
+    await runtime.async_save_group(make_group())
+    await hass.async_block_till_done()
+    registry = dr.async_get(hass)
+    device = next(iter(dr.async_entries_for_config_entry(registry, config_entry.entry_id)))
+
+    calls = []
+
+    def by_identifier(identifier, config_entry_id):
+        calls.append((identifier, config_entry_id))
+        return device
+
+    def deprecated(*args, **kwargs):
+        raise AssertionError("deprecated device registry API used")
+
+    monkeypatch.setattr(registry, "async_get_device_by_identifier", by_identifier, raising=False)
+    monkeypatch.setattr(registry, "async_get_device", deprecated)
+    real_update = registry.async_update_device
+
+    def update(device_id, **kwargs):
+        assert "remove_config_entry_id" not in kwargs, "deprecated device detach used"
+        return real_update(device_id, **kwargs)
+
+    monkeypatch.setattr(registry, "async_update_device", update)
+
+    await runtime.async_save_group(replace(make_group(), name="Lounge"))
+    await runtime.async_delete_group("living")
+    await hass.async_block_till_done()
+    assert calls == [((DOMAIN, "living"), config_entry.entry_id)] * 2
+    assert registry.async_get(device.id) is None
+
+
 async def test_invalid_group_is_not_saved(hass: HomeAssistant, config_entry, lights) -> None:
     runtime = await setup_integration(hass, config_entry)
     group = make_group()

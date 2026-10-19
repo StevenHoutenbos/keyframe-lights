@@ -342,6 +342,18 @@ def test_wake_at_sunrise_overlaps_work_at_8():
     assert "08:00" in issue.message
 
 
+def test_messages_name_keyframes_like_the_panel_not_by_id():
+    """Regression: messages (shown in the panel and in Repairs) used the random keyframe
+    ids, e.g. 'keyframe h101qc3vtw'."""
+    tl = timeline(
+        "t", EVERY_DAY, solar("x7f3k2", scene="night"), clock("q9d0ab", "08:00", "work"), clock("z1", "09:00", "gone")
+    )
+    messages = [i.message for i in validate_timeline(tl, group(tl), AMSTERDAM, 2026)]
+    assert any("Solar Keyframe 1 'Night'" in m and "Clock Keyframe 2 'Work'" in m for m in messages)
+    assert any("Clock Keyframe 3 uses an unknown Scene" in m for m in messages)
+    assert not any(kid in m for m in messages for kid in ("x7f3k2", "q9d0ab"))
+
+
 def test_touching_yearly_spans_count_as_overlap():
     tl = timeline("t", EVERY_DAY, solar("wake", clamp=ClampWindow(latest=time(8, 0))), clock("work", "08:00"))
     assert codes(validate_timeline(tl, group(tl), AMSTERDAM, 2026)) == ["overlap"]

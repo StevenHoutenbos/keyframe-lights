@@ -1,5 +1,86 @@
 # Keyframe Lights
 
-A Home Assistant integration that drives your lights through the day with a keyframe timeline per room — fixed-time keyframes, sun-following keyframes with adjustable seasonal Compression, smooth perceptual blends, and a dimmer that works alongside it.
+A Home Assistant integration that drives your lights through the day with a keyframe Timeline per
+room: fixed-time keyframes, sun-following keyframes with adjustable seasonal Compression, smooth
+perceptual Blends and Fades, and a dimmer that works alongside it.
 
-Status: in development (v1.0). See [docs/plan.md](docs/plan.md).
+Everything is set up in a **Keyframe Lights** sidebar panel. Each Light Group also gets a normal
+light entity (its Group Light), so wall switches, voice assistants and automations keep working.
+
+## Install
+
+Requires Home Assistant 2025.10 or newer (tested with 2026.2 and 2026.10).
+
+### HACS (custom repository)
+
+1. In HACS, open the ⋮ menu ▸ **Custom repositories**.
+2. Add `https://github.com/StevenHoutenbos/keyframe-lights` with type **Integration**.
+3. Find **Keyframe Lights** in HACS, **Download** it, and restart Home Assistant.
+4. **Settings ▸ Devices & services ▸ Add integration ▸ Keyframe Lights**.
+
+### Manual
+
+1. Copy `custom_components/keyframe_lights/` from this repository (or from a release) into the
+   `custom_components/` folder of your Home Assistant configuration directory.
+2. Restart Home Assistant.
+3. **Settings ▸ Devices & services ▸ Add integration ▸ Keyframe Lights**.
+
+The integration adds the **Keyframe Lights** panel to the sidebar (administrators only). Its
+configuration lives in Home Assistant's storage, so it is included in backups.
+
+## Use
+
+The words below are the ones the panel uses.
+
+1. **Create a Light Group** (typically one room) and pick its lights. A light belongs to at most
+   one Light Group.
+2. **Make Scenes** in the group's scene library. A Scene gives each light a **Light Setting**:
+   brightness plus a colour temperature or a colour, limited to what that light supports. The
+   **Scene Default** applies to all lights at once and each light can override it. **Capture**
+   copies the lights' current state into a Scene.
+3. **Build a Timeline**: a 24-hour track of keyframes, each pointing at a Scene.
+   - A **Clock Keyframe** sits at a fixed time of day.
+   - A **Solar Keyframe** follows a **Sun Event** (dawn, sunrise, solar noon, sunset, dusk or a
+     chosen sun elevation) with an optional offset. **Compression** (0–100 %) scales how much its
+     time moves through the year (100 % follows the sun, 0 % is a fixed time), and an optional
+     **Clamp Window** bounds it.
+   - Each keyframe's **Transition** is a **Blend** (moves across the whole gap from the previous
+     keyframe) or a **Fade** (holds, then changes over a few minutes ending at the keyframe), with
+     an **Easing Curve**.
+   - The shaded **Yearly Span** behind each keyframe shows where it can fall across the year. Spans
+     must not overlap, so keyframes keep the same order every day. The editor blocks saving until
+     they don't. Use the date slider and the colour strips to check any day of the year.
+   - Give a group several Timelines (e.g. weekdays and weekend). Every day of the week is covered by
+     exactly one.
+4. **Save**. The Timeline now drives the lights whenever the Group Light is on.
+
+### Everyday control
+
+- **Group Light** (`light.<group>`): switching it off switches the group off; switching it on
+  again follows the Timeline. Dimming sets the **Dimmer Level** relative to the Scene's own
+  brightness. Above that is **Boost**, toward full brightness.
+- **Auto On** (per keyframe): switches the group on when that keyframe arrives, even if it was
+  off. Without it the Timeline only adjusts a group that is already on.
+- **Reset Dimmer** (per keyframe): returns the Dimmer Level to neutral when that keyframe arrives.
+- **Timeline Pause** (`switch.<group>_timeline`): turn it off to stop the Timeline driving the
+  group, e.g. while nobody is home.
+- **Hold Policy** (per group) decides what happens after a **Manual Change**, a light changed by
+  something other than Keyframe Lights: **Enforce** puts it back on the Timeline, **Hold Light**
+  puts only that light on **Manual Hold**, **Hold Group** puts the whole group on Manual Hold.
+  Manual Hold ends at the next Dimmer Reset or any adjustment of the Group Light. A light that goes
+  unavailable (e.g. switched off at the wall) is not a Manual Change; it rejoins the Timeline when
+  it returns.
+
+If the home location changes so that a Timeline's Yearly Spans overlap, a Repairs issue asks you to
+fix it. Until then the affected Solar Keyframes are pinned next to their neighbours so the order is
+kept.
+
+## Development
+
+- Vocabulary: [CONTEXT.md](CONTEXT.md). Plan, architecture and WebSocket contract:
+  [docs/plan.md](docs/plan.md). Decisions: [docs/adr/](docs/adr/).
+- Tests: `uv run --python 3.13 --with-requirements requirements_engine_test.txt pytest tests/engine`
+  and `uv run --python 3.13 --with-requirements requirements_test.txt pytest tests/integration`.
+- Panel: `cd frontend && npm ci && npm run build` (the built bundle is committed).
+- A throwaway local Home Assistant with simulated lights for end-to-end testing:
+  [docs/dev-setup.md](docs/dev-setup.md).

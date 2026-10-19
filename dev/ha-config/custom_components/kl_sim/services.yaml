@@ -1,0 +1,16 @@
+set_available:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          integration: kl_sim
+          domain: light
+          multiple: true
+    available:
+      required: true
+      selector:
+        boolean:
+    power_on_default:
+      selector:
+        boolean:

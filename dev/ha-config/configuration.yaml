@@ -1,0 +1,61 @@
+# Throwaway dev Home Assistant for Keyframe Lights (see docs/dev-setup.md).
+#
+# Deliberately NO default_config and no discovery/network integrations
+# (zeroconf, ssdp, dhcp, bluetooth, usb, cloud, ...): this instance must never
+# find or talk to real devices. Lights are simulated by custom_components/kl_sim.
+
+homeassistant:
+  name: Keyframe Lights Dev
+  latitude: 52.37
+  longitude: 4.90
+  elevation: 0
+  unit_system: metric
+  time_zone: Europe/Amsterdam
+  country: NL
+  currency: EUR
+
+# HTTP (127.0.0.1:8133 only) is not configured here: since 2026.x Home Assistant
+# keeps it in .storage/http and reverts an unconfirmed YAML-imported config to the
+# default (all interfaces, port 8123) after 5 minutes. dev/run-ha.sh seeds
+# .storage/http from dev/ha-config/http-store.json instead.
+
+frontend:
+config:
+# Local SQLite history (handy to see what was sent to the lights); also stops the
+# frontend's recorder/info calls from failing.
+recorder:
+  purge_keep_days: 2
+history:
+logbook:
+
+logger:
+  default: warning
+  logs:
+    custom_components.keyframe_lights: debug
+    custom_components.kl_sim: info
+
+light:
+  - platform: kl_sim
+    lights:
+      - id: living_color
+        name: Living Color
+        modes: [color_temp, hs]
+        min_kelvin: 2000
+        max_kelvin: 6500
+        simulate_transition: true
+      - id: living_ct
+        name: Living CT
+        modes: [color_temp]
+        min_kelvin: 2200
+        max_kelvin: 4000
+      - id: living_dimmer
+        name: Living Dimmer
+        modes: [brightness]
+      - id: living_flaky
+        name: Living Flaky
+        modes: [color_temp, hs]
+        min_kelvin: 2000
+        max_kelvin: 6500
+      - id: hall_plug
+        name: Hall Plug
+        modes: [onoff]
