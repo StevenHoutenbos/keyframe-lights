@@ -2,8 +2,9 @@ import { LitElement, css, html, nothing } from "lit";
 import { property, state } from "lit/decorators.js";
 
 import { icon, mdiAlert, mdiAlertCircle, mdiDelete } from "../icons";
+import { expectedObserved, formatAt, manualChangeStyles, sourceLine } from "../manual-change";
 import { sharedStyles } from "../styles";
-import type { Capabilities, Config, HoldPolicy, LightGroup, LightInfo, ValidationIssue } from "../types";
+import type { Capabilities, Config, GroupStatus, HoldPolicy, LightGroup, LightInfo, ValidationIssue } from "../types";
 import { HOLD_POLICY_LABELS, define, fire, isError, produce } from "../util";
 
 function capabilityLabel(c: Capabilities): string {
@@ -20,6 +21,8 @@ export class KlGroupSettings extends LitElement {
   @property({ attribute: false }) savedConfig?: Config;
   @property({ attribute: false }) lights: LightInfo[] = [];
   @property({ attribute: false }) issues: ValidationIssue[] = [];
+  @property({ attribute: false }) status?: GroupStatus;
+  @property({ attribute: false }) timeZone?: string;
   @property({ type: Boolean }) isNew = false;
 
   @state() private _filter = "";
@@ -171,6 +174,8 @@ export class KlGroupSettings extends LitElement {
           </details>
         </section>
 
+        ${this.isNew ? nothing : this._renderManualChanges()}
+
         ${this.isNew
           ? nothing
           : html`<section class="card stack danger-zone">
@@ -182,9 +187,102 @@ export class KlGroupSettings extends LitElement {
     `;
   }
 
+  private _renderManualChanges() {
+    // Older backends don't record Manual Changes: leave the section out.
+    if (!this.status?.manual_changes) return nothing;
+    const changes = this.status.manual_changes;
+    return html`<section class="card recent">
+      <details>
+        <summary>
+          <h3>Recent Manual Changes</h3>
+          <span class="badge">${changes.length}</span>
+        </summary>
+        <p class="muted small intro">
+          The last Manual Changes to this Light Group’s lights, newest first, whatever the Hold Policy did with them.
+        </p>
+        ${changes.length
+          ? html`<ul class="changes" role="list">
+              ${changes.map(
+                (c) => html`<li>
+                  <div class="row change-head">
+                    <span class="time">${formatAt(c.at, this.timeZone, true)}</span>
+                    <span class="lname">${c.light_name || c.entity_id}</span>
+                    <span class="spacer"></span>
+                    <span class="badge ${c.policy === "enforce" ? "" : "warn"}">${HOLD_POLICY_LABELS[c.policy as HoldPolicy]?.label ?? c.policy}</span>
+                  </div>
+                  <div class="small">${sourceLine(this, c, 16)}</div>
+                  <div class="small">${expectedObserved(c, false)}</div>
+                </li>`,
+              )}
+            </ul>`
+          : html`<p class="muted small none">No Manual Changes recorded since Home Assistant started.</p>`}
+      </details>
+    </section>`;
+  }
+
   static override styles = [
     sharedStyles,
+    manualChangeStyles,
     css`
+      .recent {
+        padding: 0;
+      }
+      .recent summary {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 16px;
+        cursor: pointer;
+        color: inherit;
+        list-style: none;
+      }
+      .recent summary::-webkit-details-marker {
+        display: none;
+      }
+      .recent summary::before {
+        content: "";
+        width: 0;
+        height: 0;
+        border-left: 5px solid var(--kl-text-2);
+        border-top: 4px solid transparent;
+        border-bottom: 4px solid transparent;
+        transition: transform 0.15s;
+      }
+      .recent details[open] summary::before {
+        transform: rotate(90deg);
+      }
+      .recent .intro,
+      .recent .none {
+        padding: 0 16px 12px;
+      }
+      .changes {
+        list-style: none;
+        margin: 0;
+        padding: 0 16px 8px;
+      }
+      .changes li {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 10px 0;
+        border-top: 1px solid var(--kl-divider);
+      }
+      .change-head {
+        flex-wrap: nowrap;
+        gap: 10px;
+      }
+      .change-head .time {
+        font-variant-numeric: tabular-nums;
+        color: var(--kl-text-2);
+        white-space: nowrap;
+      }
+      .change-head .lname {
+        font-weight: 500;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+      }
       .layout {
         display: grid;
         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -192,7 +290,7 @@ export class KlGroupSettings extends LitElement {
         align-items: start;
       }
       .lights {
-        grid-row: span 3;
+        grid-row: span 4;
       }
       @media (max-width: 760px) {
         .layout {

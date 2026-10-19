@@ -85,6 +85,14 @@ export const previewScene = (hass: HomeAssistant, group: LightGroup, scene: Scen
 export const stopPreview = (hass: HomeAssistant, groupId: string) =>
   hass.connection.sendMessagePromise<Record<string, never>>({ type: `${P}/preview/stop`, group_id: groupId });
 
+/** End a Manual Hold: the whole Light Group, or one light held under Hold Light. */
+export const releaseHold = (hass: HomeAssistant, groupId: string, entityId?: string) =>
+  hass.connection.sendMessagePromise<Record<string, never>>({
+    type: `${P}/hold/release`,
+    group_id: groupId,
+    ...(entityId ? { entity_id: entityId } : {}),
+  });
+
 /**
  * Error codes the backend uses (besides Home Assistant's own):
  * unauthorized, not_loaded, invalid_format, not_found, evaluation_failed.

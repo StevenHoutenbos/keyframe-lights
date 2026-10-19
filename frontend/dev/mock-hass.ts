@@ -11,6 +11,7 @@ import type {
   LightGroup,
   LightInfo,
   LightSetting,
+  ManualChangeRecord,
   PlayEvent,
   Scene,
   StatusMap,
@@ -18,7 +19,7 @@ import type {
 } from "../src/types";
 import { NO_CAPABILITIES, nowInZone, weekdayOf } from "../src/util";
 import { EvaluationFailed, evaluate, resolveKeyframes, validate } from "./mock-engine";
-import { LIGHTS, LOCATION, sampleConfig } from "./sample-data";
+import { LIGHTS, LOCATION, sampleConfig, sampleManualChanges } from "./sample-data";
 
 interface WsError {
   code: string;
@@ -58,6 +59,11 @@ export class MockBackend {
   private previews = new Map<string, { kind: "scene" | "play"; stop: () => void }>();
   /** Fake current light states, used by capture and status. */
   private states = new Map<string, LightSetting>();
+  /** Manual Holds: the record that put the group on Hold Group, and the held lights (Hold Light). */
+  private groupHold = new Map<string, ManualChangeRecord>();
+  private lightHolds = new Map<string, Map<string, ManualChangeRecord>>();
+  /** Last Manual Changes per Light Group, newest first. */
+  private manualChanges = new Map<string, ManualChangeRecord[]>();
 
   constructor(private options: MockOptions) {
     for (const l of LIGHTS) {
@@ -69,6 +75,69 @@ export class MockBackend {
         rgb_color: c.color ? [255, 120 + Math.round(Math.random() * 100), 60] : null,
       });
     }
+    for (const [groupId, records] of Object.entries(sampleManualChanges())) {
+      this.manualChanges.set(groupId, records);
+      const current = records[0];
+      if (current?.policy === "hold_group") this.groupHold.set(groupId, current);
+      if (current?.policy === "hold_light") this.lightHolds.set(groupId, new Map([[current.entity_id, current]]));
+    }
+  }
+
+  /**
+   * Pretend something outside Keyframe Lights changed a light (console:
+   * `mock.manualChange("light.living_floor_lamp", "device")`). The group's Hold Policy decides what happens.
+   */
+  manualChange(entityId: string, source: ManualChangeRecord["source"] = "user") {
+    const group = Object.values(this.config.groups).find((g) => g.lights.includes(entityId));
+    if (!group) throw new Error(`${entityId} is not in a Light Group`);
+    const names: Record<string, [string | null, string | null, string | null]> = {
+      user: ["Steven", "person.steven", "light.turn_on"],
+      automation: ["Movie night", "automation.movie_night", "light.turn_on"],
+      script: ["Bedtime", "script.bedtime", "light.turn_off"],
+      service: [null, null, "light.turn_on"],
+      device: ["Hue Dimmer Remote", null, null],
+    };
+    const [sourceName, sourceEntity, service] = names[source] ?? [null, null, null];
+    const light = this.lightName(entityId);
+    const rec: ManualChangeRecord = {
+      entity_id: entityId,
+      light_name: light,
+      at: new Date().toISOString(),
+      policy: group.hold_policy,
+      source,
+      source_name: sourceName,
+      source_entity_id: sourceEntity,
+      service,
+      context_id: Math.random().toString(16).slice(2, 28),
+      expected: { on: true, brightness: 55, color_temp_kelvin: 2700, rgb_color: null },
+      observed: { on: true, brightness: 100, color_temp_kelvin: 4000, rgb_color: null },
+      in_flight: false,
+      summary: `${light} was changed by ${sourceName ?? source}.`,
+    };
+    this.manualChanges.set(group.id, [rec, ...(this.manualChanges.get(group.id) ?? [])].slice(0, 10));
+    if (group.hold_policy === "hold_group" && !this.groupHold.has(group.id)) this.groupHold.set(group.id, rec);
+    if (group.hold_policy === "hold_light") {
+      const held = this.lightHolds.get(group.id) ?? new Map<string, ManualChangeRecord>();
+      if (!held.has(entityId)) held.set(entityId, rec);
+      this.lightHolds.set(group.id, held);
+    }
+    this.emitStatus();
+  }
+
+  private releaseHold(groupId: string, entityId: string | undefined) {
+    const group = this.config.groups[groupId];
+    if (!group) throw wsError("not_found", `Unknown Light Group ${groupId}`);
+    if (entityId) {
+      const held = this.lightHolds.get(groupId);
+      if (!held?.has(entityId)) throw wsError("not_found", `${entityId} is not on Manual Hold`);
+      held.delete(entityId);
+      console.info(`[mock lights] ${group.name}: released ${entityId}; it follows the Timeline again`);
+    } else {
+      this.groupHold.delete(groupId);
+      this.lightHolds.delete(groupId);
+      console.info(`[mock lights] ${group.name}: Manual Hold released; the Timeline drives every light again`);
+    }
+    this.emitStatus();
   }
 
   private capabilities = (entityId: string): Capabilities =>
@@ -173,6 +242,10 @@ export class MockBackend {
         return {};
       }
 
+      case "keyframe_lights/hold/release":
+        this.releaseHold(String(msg.group_id), typeof msg.entity_id === "string" ? msg.entity_id : undefined);
+        return {};
+
       case "keyframe_lights/preview/stop":
         this.stopPreview(String(msg.group_id));
         return {};
@@ -271,11 +344,14 @@ export class MockBackend {
         paused: false,
         dimmer_position: 0,
         displayed_brightness: isOn ? 62 : null,
-        manual_hold: { group: false, lights: group.id === "kitchen" ? ["light.kitchen_pendant"] : [] },
+        manual_hold: { group: this.groupHold.has(group.id), lights: [...(this.lightHolds.get(group.id)?.keys() ?? [])] },
         active_timeline_id: timeline?.id ?? null,
         previous_keyframe_id: prev,
         next_keyframe_id: next,
         previewing: this.previews.has(group.id),
+        hold_cause: this.groupHold.get(group.id) ?? null,
+        held_light_causes: Object.fromEntries(this.lightHolds.get(group.id) ?? []),
+        manual_changes: this.manualChanges.get(group.id) ?? [],
       };
       out[group.id] = st;
     }

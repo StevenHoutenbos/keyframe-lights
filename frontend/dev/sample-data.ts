@@ -1,4 +1,4 @@
-import type { Capabilities, Config, Keyframe, LightGroup, LightInfo, LightSetting, Location, Scene, SunSpec } from "../src/types";
+import type { Capabilities, Config, Keyframe, LightGroup, LightInfo, LightSetting, Location, ManualChangeRecord, Scene, SunSpec } from "../src/types";
 
 export const LOCATION: Location = {
   latitude: 52.3676,
@@ -187,6 +187,114 @@ const kitchen: LightGroup = {
   dimmer_responses: {},
   light_options: {},
 };
+
+const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+
+type ChangeFields = Partial<ManualChangeRecord> & Pick<ManualChangeRecord, "entity_id" | "light_name" | "source" | "summary">;
+
+const change = (p: ChangeFields, ago: number): ManualChangeRecord => ({
+  at: minutesAgo(ago),
+  policy: "hold_group",
+  source_name: null,
+  source_entity_id: null,
+  service: null,
+  context_id: `01J${Math.random().toString(36).slice(2, 12).toUpperCase()}`,
+  expected: ls(true, 55, 2700),
+  observed: ls(true, 100, 4000),
+  in_flight: false,
+  ...p,
+});
+
+/** Recent Manual Changes per Light Group, newest first; the newest one is the current Manual Hold. */
+export function sampleManualChanges(): Record<string, ManualChangeRecord[]> {
+  return {
+    living: [
+      change(
+        {
+          entity_id: "light.living_tv_strip",
+          light_name: "TV LED strip",
+          source: "automation",
+          source_name: "Movie night",
+          source_entity_id: "automation.movie_night",
+          service: "light.turn_on",
+          expected: ls(true, 40, null, [255, 120, 40]),
+          observed: ls(true, 8, null, [70, 40, 255]),
+          summary: "TV LED strip was dimmed to 8% and turned blue by the automation Movie night.",
+        },
+        4,
+      ),
+      change(
+        {
+          entity_id: "light.living_reading",
+          light_name: "Reading lamp",
+          source: "service",
+          service: "light.turn_off",
+          expected: ls(true, 80),
+          observed: ls(false, null),
+          summary: "Reading lamp was turned off by a light.turn_off service call.",
+        },
+        135,
+      ),
+      change(
+        {
+          entity_id: "light.living_floor_lamp",
+          light_name: "Floor lamp",
+          source: "device",
+          source_name: "Hue Dimmer Remote",
+          expected: ls(true, 55, 2700),
+          observed: ls(true, 100, 2700),
+          in_flight: true,
+          summary: "Floor lamp was set to 100% outside Home Assistant (device or app).",
+        },
+        60 * 20,
+      ),
+      change(
+        {
+          entity_id: "light.living_ceiling",
+          light_name: "Living room ceiling",
+          source: "user",
+          source_name: "Steven",
+          source_entity_id: "person.steven",
+          service: "light.turn_on",
+          expected: ls(true, 35, 2700),
+          observed: ls(true, 90, 5000),
+          summary: "Living room ceiling was set to 90%, 5000 K by Steven.",
+        },
+        60 * 26,
+      ),
+    ],
+    kitchen: [
+      change(
+        {
+          entity_id: "light.kitchen_pendant",
+          light_name: "Kitchen pendant",
+          policy: "hold_light",
+          source: "device",
+          source_name: "Hue Dimmer Remote",
+          expected: ls(true, 70, null, [255, 170, 90]),
+          observed: ls(true, 100, 4000),
+          summary: "Kitchen pendant was set to 100%, 4000 K outside Home Assistant (device or app).",
+        },
+        12,
+      ),
+      change(
+        {
+          entity_id: "light.kitchen_spots",
+          light_name: "Kitchen spots",
+          policy: "enforce",
+          source: "script",
+          source_name: "Cleaning mode",
+          source_entity_id: "script.cleaning_mode",
+          service: "light.turn_on",
+          expected: ls(true, 90, 3500),
+          observed: ls(true, 100, 5000),
+          summary: "Kitchen spots were set to 100%, 5000 K by the script Cleaning mode; the Timeline put them back.",
+        },
+        60 * 50,
+      ),
+    ],
+  };
+}
 
 export function sampleConfig(): Config {
   return structuredClone({ version: 1, groups: { [living.id]: living, [kitchen.id]: kitchen } });

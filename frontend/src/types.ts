@@ -198,6 +198,36 @@ export interface CaptureResponse {
   lights: Record<string, LightSetting>;
 }
 
+export type ManualChangeSource = "user" | "automation" | "script" | "service" | "device";
+
+/**
+ * One Manual Change as the runtime recorded it: which light, when, what the
+ * Timeline expected versus what was observed, and where the change came from
+ * (resolved from the Home Assistant Context).
+ */
+export interface ManualChangeRecord {
+  entity_id: string;
+  light_name: string;
+  /** ISO 8601 timestamp. */
+  at: string;
+  /** The Hold Policy that handled it. */
+  policy: HoldPolicy;
+  source: ManualChangeSource | string;
+  /** Person, automation, script or device name, if known. */
+  source_name: string | null;
+  /** automation.* / script.* / person.* entity, if known. */
+  source_entity_id: string | null;
+  /** "light.turn_on" etc., for service calls. */
+  service: string | null;
+  context_id: string;
+  expected: LightSetting;
+  observed: LightSetting;
+  /** A command of ours was still in flight when the change was seen. */
+  in_flight: boolean;
+  /** One readable sentence. */
+  summary: string;
+}
+
 /** runtime.status() value for one Light Group. */
 export interface GroupStatus {
   is_on: boolean;
@@ -209,6 +239,12 @@ export interface GroupStatus {
   previous_keyframe_id: string | null;
   next_keyframe_id: string | null;
   previewing: boolean;
+  /** The Manual Change that put the group on Manual Hold (Hold Group). Missing on older backends. */
+  hold_cause?: ManualChangeRecord | null;
+  /** entity_id -> the Manual Change that put that light on Manual Hold (Hold Light). */
+  held_light_causes?: Record<string, ManualChangeRecord>;
+  /** The last Manual Changes (any Hold Policy, Enforce included), newest first. */
+  manual_changes?: ManualChangeRecord[];
 }
 
 export type StatusMap = Record<string, GroupStatus>;

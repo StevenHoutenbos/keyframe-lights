@@ -15,12 +15,14 @@ import {
   errorMessage,
   fetchConfig,
   fetchLights,
+  releaseHold,
   saveGroup,
   subscribeStatus,
   validateGroup,
 } from "./api";
 import { newGroup } from "./defaults";
 import { icon, mdiArrowLeft, mdiHomeOutline, mdiMenu } from "./icons";
+import type { ReleaseHoldDetail } from "./manual-change";
 import { sharedStyles } from "./styles";
 import type {
   Config,
@@ -88,6 +90,7 @@ export class KeyframeLightsPanel extends LitElement {
     super();
     this.addEventListener("kl-confirm", (ev) => this._onConfirmRequest(ev as CustomEvent<ConfirmRequest>));
     this.addEventListener("kl-toast", (ev) => this._showToast((ev as CustomEvent<ToastDetail>).detail));
+    this.addEventListener("kl-release-hold", (ev) => void this._releaseHold(ev as CustomEvent<ReleaseHoldDetail>));
   }
 
   override connectedCallback() {
@@ -186,6 +189,32 @@ export class KeyframeLightsPanel extends LitElement {
       }
     } finally {
       if (seq === this._validateSeq) this._validating = false;
+    }
+  }
+
+  private async _releaseHold(ev: CustomEvent<ReleaseHoldDetail>) {
+    ev.stopPropagation();
+    const { groupId, entityId } = ev.detail;
+    if (!this.hass) return;
+    const groupName = this._config?.groups[groupId]?.name ?? "the Light Group";
+    const lightName = entityId ? this._lights.find((l) => l.entity_id === entityId)?.name ?? entityId : undefined;
+    try {
+      await releaseHold(this.hass, groupId, entityId);
+      this._showToast({
+        message: lightName ? `Released ${lightName}: back on the Timeline` : `Released ${groupName}: back on the Timeline`,
+        kind: "info",
+      });
+    } catch (err) {
+      const code = errorCode(err);
+      this._showToast({
+        message:
+          code === "not_found"
+            ? "Nothing to release: the Manual Hold has already ended."
+            : code === "unknown_command"
+              ? "Release needs a newer Keyframe Lights. Adjust the Group Light to end the Manual Hold."
+              : `Release failed: ${errorMessage(err)}`,
+        kind: code === "not_found" ? "info" : "error",
+      });
     }
   }
 
@@ -454,6 +483,7 @@ export class KeyframeLightsPanel extends LitElement {
       .config=${this._config}
       .lights=${this._lights}
       .status=${this._status}
+      .timeZone=${this._location?.time_zone}
       @open-group=${(ev: CustomEvent<string>) => {
         const group = this._config?.groups[ev.detail];
         if (group) this._openGroup(group);

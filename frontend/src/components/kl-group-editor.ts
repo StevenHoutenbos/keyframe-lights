@@ -7,6 +7,7 @@ import type { Config, GroupStatus, HomeAssistant, LightGroup, LightInfo, Locatio
 import { define, isError } from "../util";
 
 import "./kl-group-settings";
+import "./kl-hold-banner";
 import "./kl-scene-library";
 import "./kl-timeline-editor";
 
@@ -100,6 +101,14 @@ export class KlGroupEditor extends LitElement {
     const warnings = this.issues.filter((i) => !isError(i));
     const countFor = (tab: EditorTab) => this.issues.filter((i) => issueTab(i) === tab);
     return html`
+      ${this.isNew
+        ? nothing
+        : html`<kl-hold-banner
+            .status=${this.status}
+            .groupId=${this.group.id}
+            .lights=${this.lights}
+            .timeZone=${this.location?.time_zone}
+          ></kl-hold-banner>`}
       ${this.issues.length
         ? html`<section class="card summary ${errors.length ? "has-errors" : ""}">
             <button class="summary-head" aria-expanded=${this._issuesOpen} @click=${() => (this._issuesOpen = !this._issuesOpen)}>
@@ -163,6 +172,8 @@ export class KlGroupEditor extends LitElement {
           .savedConfig=${this.savedConfig}
           .lights=${this.lights}
           .issues=${this.issues.filter((i) => issueTab(i) === "settings")}
+          .status=${this.status}
+          .timeZone=${this.location?.time_zone}
           .isNew=${this.isNew}
         ></kl-group-settings>`;
       case "scenes":
