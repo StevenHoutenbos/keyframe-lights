@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -82,4 +83,5 @@ async def test_version_falls_back_to_manifest(
     monkeypatch.setattr(panel, "FRONTEND_DIR", tmp_path)  # no bundle built
     await panel.async_register_panel(hass)
     module_url = hass.data[DATA_PANELS][PANEL_URL_PATH].config["_panel_custom"]["module_url"]
-    assert module_url == f"{PANEL_STATIC_URL}/{PANEL_JS_FILENAME}?v=0.1.0"
+    version = json.loads((Path(panel.__file__).parent / "manifest.json").read_text())["version"]
+    assert module_url == f"{PANEL_STATIC_URL}/{PANEL_JS_FILENAME}?v={version}"

@@ -20,6 +20,22 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv run --python 3.13 --with-requirements requirements_test.txt pytest tests/integration -q
 
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Committed bundle is up to date
+        run: git diff --exit-code -- ../custom_components/keyframe_lights/frontend/
+
   hassfest:
     runs-on: ubuntu-latest
     steps:
@@ -27,6 +43,8 @@ jobs:
       - uses: home-assistant/actions/hassfest@master
 
   hacs:
+    # The HACS action rejects private repositories; it runs once the repo is public.
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       - uses: hacs/action@main
