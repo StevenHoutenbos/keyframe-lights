@@ -29,6 +29,8 @@ export class KlTimelineTrack extends LitElement {
   /** Current minute of day, or null to hide the playhead. */
   @property({ attribute: false }) nowMinute: number | null = null;
   @property({ attribute: false }) cursorMinute: number | null = null;
+  /** Minute of a running Play day; replaces the "now" playhead while set. */
+  @property({ attribute: false }) playMinute: number | null = null;
   @property({ type: Number }) zoom = 1;
 
   @state() private _width = 0;
@@ -54,6 +56,16 @@ export class KlTimelineTrack extends LitElement {
   }
 
   protected override updated() {
+    if (this.playMinute !== null && this.zoom > 1) {
+      // Keep a playing playhead in view.
+      const scroller = this.renderRoot.querySelector(".scroller") as HTMLElement | null;
+      if (scroller) {
+        const x = (this.playMinute / MINUTES_PER_DAY) * scroller.scrollWidth;
+        if (x < scroller.scrollLeft || x > scroller.scrollLeft + scroller.clientWidth) {
+          scroller.scrollLeft = x - scroller.clientWidth * 0.1;
+        }
+      }
+    }
     if (this.zoom !== this._lastZoom) {
       // Keep the playhead (or the middle) in view when zooming.
       const scroller = this.renderRoot.querySelector(".scroller") as HTMLElement | null;
@@ -185,9 +197,9 @@ export class KlTimelineTrack extends LitElement {
               : html`<div class="strip-empty muted small">Add lights to see their colour through the day.</div>`}
           </div>
 
-          ${this.nowMinute !== null
-            ? html`<div class="playhead" style="left:${pct(this.nowMinute)}" aria-hidden="true">
-                <span class="playhead-knob">${formatClock(this.nowMinute)}</span>
+          ${(this.playMinute ?? this.nowMinute) !== null
+            ? html`<div class="playhead ${this.playMinute !== null ? "playing" : ""}" style="left:${pct((this.playMinute ?? this.nowMinute)!)}" aria-hidden="true">
+                <span class="playhead-knob">${formatClock((this.playMinute ?? this.nowMinute)!)}</span>
               </div>`
             : nothing}
           ${this.cursorMinute !== null
@@ -507,6 +519,10 @@ export class KlTimelineTrack extends LitElement {
         background: var(--kl-error);
         color: #fff;
         font-variant-numeric: tabular-nums;
+      }
+      .playhead.playing,
+      .playhead.playing .playhead-knob {
+        background: var(--kl-primary);
       }
       .cursor {
         position: absolute;

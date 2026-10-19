@@ -8,7 +8,9 @@ import type {
   IssuesResponse,
   LightGroup,
   LightsResponse,
+  PlayEvent,
   SaveResponse,
+  Scene,
   StatusEvent,
   Unsubscribe,
 } from "./types";
@@ -50,6 +52,38 @@ export const captureLights = (hass: HomeAssistant, entityIds: string[]) =>
 
 export const subscribeStatus = (hass: HomeAssistant, callback: (event: StatusEvent) => void): Promise<Unsubscribe> =>
   hass.connection.subscribeMessage<StatusEvent>(callback, { type: `${P}/status/subscribe` });
+
+// --- Preview: the group's real lights follow the editor ---------------------------
+
+/**
+ * Play a Timeline at speed on the real lights (the unsaved draft). Events report
+ * the simulated wall-clock minute, then `{done: true}`. Unsubscribing ends it early.
+ */
+export const subscribePlayDay = (
+  hass: HomeAssistant,
+  group: LightGroup,
+  timelineId: string,
+  date: string,
+  callback: (event: PlayEvent) => void,
+  startMinute = 240,
+  durationS = 60,
+): Promise<Unsubscribe> =>
+  hass.connection.subscribeMessage<PlayEvent>(callback, {
+    type: `${P}/preview/play`,
+    group,
+    timeline_id: timelineId,
+    date,
+    start_minute: startMinute,
+    duration_s: durationS,
+  });
+
+/** Show a Scene on the real lights. Repeat to update; the backend stops after 120 s without a call. */
+export const previewScene = (hass: HomeAssistant, group: LightGroup, scene: Scene) =>
+  hass.connection.sendMessagePromise<Record<string, never>>({ type: `${P}/preview/scene`, group, scene });
+
+/** End any Preview of the Light Group; the Timeline takes over again. */
+export const stopPreview = (hass: HomeAssistant, groupId: string) =>
+  hass.connection.sendMessagePromise<Record<string, never>>({ type: `${P}/preview/stop`, group_id: groupId });
 
 /**
  * Error codes the backend uses (besides Home Assistant's own):

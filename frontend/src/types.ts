@@ -217,6 +217,17 @@ export interface StatusEvent {
   status: StatusMap;
 }
 
+/** One event of a `preview/play` subscription. */
+export type PlayEvent =
+  | {
+      /** Simulated wall-clock minute after local midnight (0-1440). */
+      minute: number;
+      /** 0 on the played date, 1 after midnight into the next day. */
+      day_offset: 0 | 1;
+      done: false;
+    }
+  | { done: true };
+
 // --- The parts of Home Assistant's `hass` object the panel uses -------------
 
 export type Unsubscribe = () => Promise<void> | void;

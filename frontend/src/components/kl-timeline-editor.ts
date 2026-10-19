@@ -42,6 +42,7 @@ import type { KeyframeChange } from "./kl-keyframe-inspector";
 import type { MoveDetail } from "./kl-timeline-track";
 
 import "./kl-keyframe-inspector";
+import "./kl-play-day";
 import "./kl-timeline-track";
 
 const ZOOMS = [1, 2, 3, 4, 6, 8];
@@ -79,6 +80,8 @@ export class KlTimelineEditor extends LitElement {
   @state() private _evalError: { code?: string; message: string } | null = null;
   @state() private _evaluating = false;
   @state() private _timelinesExpanded = loadTimelinesExpanded();
+  /** Minute shown by a running Play day, else null. */
+  @state() private _playMinute: number | null = null;
 
   private _evalKey = "";
   private _sortKeys = new Map<string, number>();
@@ -506,6 +509,13 @@ export class KlTimelineEditor extends LitElement {
               ${icon(mdiPlus, 20)}
             </button>
           </div>
+          <kl-play-day
+            .hass=${this.hass}
+            .group=${this.group}
+            .timelineId=${timeline.id}
+            .date=${this._date}
+            @play-minute=${(e: CustomEvent<number | null>) => (this._playMinute = e.detail)}
+          ></kl-play-day>
         </div>
 
         <kl-timeline-track
@@ -517,6 +527,7 @@ export class KlTimelineEditor extends LitElement {
           .selectedKeyframeId=${this.selectedKeyframeId}
           .nowMinute=${showNow ? this._nowMinute : null}
           .cursorMinute=${this._cursor}
+          .playMinute=${this._playMinute}
           .zoom=${this._zoom}
           @select-keyframe=${(e: CustomEvent<string>) => this._select({ keyframeId: e.detail })}
           @move-keyframe=${this._onMove}

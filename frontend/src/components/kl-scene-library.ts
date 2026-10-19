@@ -3,7 +3,8 @@ import { property, state } from "lit/decorators.js";
 
 import { captureLights, errorMessage } from "../api";
 import { newScene } from "../defaults";
-import { icon, mdiAlert, mdiAlertCircle, mdiCamera, mdiCopy, mdiDelete, mdiPlus } from "../icons";
+import { icon, mdiAlert, mdiAlertCircle, mdiCamera, mdiCopy, mdiDelete, mdiLightbulb, mdiPlus } from "../icons";
+import { ScenePreviewController } from "../preview";
 import { sharedStyles } from "../styles";
 import type { HomeAssistant, LightGroup, LightInfo, LightSetting, Scene, ValidationIssue } from "../types";
 import {
@@ -36,6 +37,18 @@ export class KlSceneLibrary extends LitElement {
   @property({ attribute: false }) selectedSceneId: string | null = null;
 
   @state() private _capturing = false;
+
+  /** Preview on lights of the Scene being edited. */
+  private _preview = new ScenePreviewController(this);
+
+  protected override updated() {
+    this._preview.sync(this.hass, this.group, this._scene);
+  }
+
+  private _togglePreview(scene: Scene) {
+    if (this._preview.active) this._preview.stop();
+    else if (this.hass) this._preview.start(this.hass, this.group, scene);
+  }
 
   private get _scene(): Scene | undefined {
     const scenes = this.group.scenes;
@@ -192,9 +205,25 @@ export class KlSceneLibrary extends LitElement {
               ${icon(mdiCamera, 18)} ${this._capturing ? "Capturing…" : "Capture"}
             </button>
             <button class="btn" @click=${() => this._duplicate(scene)}>${icon(mdiCopy, 18)} Duplicate</button>
+            <button
+              class="btn ${this._preview.active ? "primary" : ""}"
+              role="switch"
+              aria-checked=${this._preview.active}
+              ?disabled=${!this.hass || !this.group.lights.length}
+              title="Show this Scene on the group’s real lights while you edit it"
+              @click=${() => this._togglePreview(scene)}
+            >
+              ${icon(mdiLightbulb, 18)} Preview on lights
+            </button>
             <span class="spacer"></span>
             <button class="btn danger" @click=${() => this._delete(scene)}>${icon(mdiDelete, 18)} Delete</button>
           </div>
+          ${this._preview.active
+            ? html`<div class="previewing" role="status">
+                <span class="dot" aria-hidden="true"></span>
+                <span><strong>Previewing on lights</strong> — the group’s lights show this Scene as you edit it. The Timeline takes over again when you stop.</span>
+              </div>`
+            : nothing}
           ${sceneIssues.map(
             (i) => html`<div class="issue ${isError(i) ? "error" : "warning"}">
               ${icon(isError(i) ? mdiAlertCircle : mdiAlert, 18)}<span>${i.message}</span>
@@ -377,6 +406,33 @@ export class KlSceneLibrary extends LitElement {
       }
       .light-head .light-text {
         flex: 1 1 160px;
+      }
+      .previewing {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 12px;
+        border-radius: 8px;
+        background: color-mix(in srgb, var(--kl-primary) 14%, transparent);
+        font-size: 14px;
+      }
+      .dot {
+        flex: none;
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: var(--kl-error);
+        animation: pulse 1.2s ease-in-out infinite;
+      }
+      @keyframes pulse {
+        50% {
+          opacity: 0.3;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .dot {
+          animation: none;
+        }
       }
       .override {
         padding: 12px;
