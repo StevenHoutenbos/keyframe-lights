@@ -19,7 +19,7 @@ A per-Light-Group choice of how to react to a Manual Change: **Enforce** (put th
 _Avoid_: Override mode
 
 **Manual Hold**:
-The state of a light, or a whole Light Group, that the Timeline has stopped driving because of a Manual Change. Ends at the next Dimmer Reset or any adjustment of the Group Light, which hands control of every light back to the Timeline.
+The state of a light, or a whole Light Group, that the Timeline has stopped driving because of a Manual Change. Ends at the next Dimmer Reset, any adjustment of the Group Light, or a held light being switched on from outside while the Timeline has it on; the Timeline then takes control again.
 _Avoid_: Override, manual control, pause
 
 **Scene**:
