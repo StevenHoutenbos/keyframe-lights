@@ -18,15 +18,19 @@ MIN_ON_BRIGHTNESS_PCT = 0.4
 MIN_STEP_INTERVAL_S = 1.0
 
 
-def is_visible_change(last_sent: LightSetting | None, target: LightSetting) -> bool:
-    """True when the change from last_sent is perceptible (or on/off changed, or nothing sent yet)."""
+def is_visible_change(
+    last_sent: LightSetting | None, target: LightSetting, colour_tolerance: float = 1.0
+) -> bool:
+    """True when the change from last_sent is perceptible (or on/off changed, or nothing sent yet).
+    A colour change counts from colour_tolerance times its threshold."""
     if last_sent is None:
         return True
     if bool(last_sent.on) != bool(target.on):
         return True
     if not target.on:
         return False
-    return max(_distance_ratios(last_sent, target)) >= 1.0
+    brightness, colour = _distance_ratios(last_sent, target)
+    return brightness >= 1.0 or colour >= colour_tolerance
 
 
 def service_call(target: LightSetting, capabilities: Capabilities, transition_s: float) -> tuple[str, dict]:
