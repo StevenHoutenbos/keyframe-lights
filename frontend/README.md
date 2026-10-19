@@ -28,7 +28,7 @@ Run `npm run build` and commit the bundle whenever you change `src/`.
 
 `dev/mock-engine.ts` is a rough stand-in for the Python engine and is not a reference. It approximates Sun Events, Compression, the Clamp Window, Yearly Spans and Pinning. Its Blend/Fade is linear and uses the Easing Curve. Its validation is simplified.
 
-The mock never connects to a real Home Assistant.
+The mock never connects to a real Home Assistant. It accepts the Preview commands (`preview/play`, `preview/scene`, `preview/stop`): Play day gets fake ticks, and the console logs what the lights would show.
 
 URL options:
 
@@ -47,6 +47,7 @@ src/
   keyframe-lights-panel.ts   root element: loading, status subscription, draft/Save/Discard, in-panel dialogs and toasts
   api.ts                     WebSocket command wrappers
   types.ts                   wire types mirroring engine/model.py to_dict shapes
+  preview.ts                 Preview on lights: one Preview per Light Group, Scene preview controller
   defaults.ts, util.ts, styles.ts, icons.ts
   components/
     kl-groups-view.ts        Light Groups list with live status
@@ -55,6 +56,7 @@ src/
     kl-scene-library.ts      Scenes, Scene Default, per-light Light Settings, Capture
     kl-light-setting-editor.ts
     kl-timeline-editor.ts    Timelines/weekdays, date slider, evaluate (debounced), keyframe add/sort
+    kl-play-day.ts           "Play day": plays the Timeline for the chosen date on the real lights, 24 h in 60 s
     kl-timeline-track.ts     24 h track: Yearly Span bands, draggable Clock Keyframes, colour strips, playhead
     kl-keyframe-inspector.ts all keyframe fields
 dev/                         mock backend + sample data (not bundled)

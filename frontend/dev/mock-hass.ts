@@ -11,6 +11,8 @@ import type {
   LightGroup,
   LightInfo,
   LightSetting,
+  PlayEvent,
+  Scene,
   StatusMap,
   Unsubscribe,
 } from "../src/types";
@@ -52,6 +54,8 @@ export class MockBackend {
   config: Config = sampleConfig();
   private listeners = new Set<(ev: unknown) => void>();
   private timer?: number;
+  /** Running Previews per Light Group (the mock only pretends to drive lights). */
+  private previews = new Map<string, { kind: "scene" | "play"; stop: () => void }>();
   /** Fake current light states, used by capture and status. */
   private states = new Map<string, LightSetting>();
 
@@ -154,12 +158,80 @@ export class MockBackend {
         return { lights };
       }
 
+      case "keyframe_lights/preview/scene": {
+        const group = this.parseGroup(msg);
+        const scene = msg.scene as Scene | undefined;
+        if (!scene || typeof scene !== "object" || typeof scene.id !== "string") throw wsError("invalid_format", "Invalid Scene");
+        // Each call restarts the 120 s idle stop.
+        const current = this.previews.get(group.id);
+        if (current?.kind === "scene") current.stop();
+        else this.stopPreview(group.id, false);
+        const timer = window.setTimeout(() => this.stopPreview(group.id), 120_000);
+        this.previews.set(group.id, { kind: "scene", stop: () => window.clearTimeout(timer) });
+        if (current?.kind !== "scene") this.emitStatus();
+        console.info(`[mock lights] ${group.name}: showing Scene “${scene.name}”`, scene);
+        return {};
+      }
+
+      case "keyframe_lights/preview/stop":
+        this.stopPreview(String(msg.group_id));
+        return {};
+
       default:
         throw wsError("unknown_command", `Unknown command ${String(msg.type)}`);
     }
   }
 
+  private startPreview(groupId: string, kind: "scene" | "play", stop: () => void) {
+    this.stopPreview(groupId, false);
+    this.previews.set(groupId, { kind, stop });
+    this.emitStatus();
+  }
+
+  private stopPreview(groupId: string, emit = true) {
+    const p = this.previews.get(groupId);
+    if (!p) return;
+    p.stop();
+    this.previews.delete(groupId);
+    console.info(`[mock lights] ${groupId}: Preview ended (${p.kind}); the Timeline takes over`);
+    if (emit) this.emitStatus();
+  }
+
+  /** `preview/play`: tick the simulated clock from start_minute through 24 h in duration_s. */
+  private async subscribePlay(msg: Record<string, unknown>, cb: (ev: PlayEvent) => void): Promise<Unsubscribe> {
+    await delay((this.options.latency ?? 120) * (0.6 + Math.random() * 0.8));
+    const group = this.parseGroup(msg);
+    const date = String(msg.date ?? "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw wsError("invalid_format", `Invalid date ${date}`);
+    if (!group.timelines[String(msg.timeline_id)]) throw wsError("not_found", `Unknown Timeline ${String(msg.timeline_id)}`);
+    const startMinute = Number(msg.start_minute ?? 240);
+    const durationMs = Number(msg.duration_s ?? 60) * 1000;
+    const started = performance.now();
+    let interval: number | undefined;
+    const end = () => window.clearInterval(interval);
+    this.startPreview(group.id, "play", end);
+    console.info(`[mock lights] ${group.name}: playing ${date} from ${startMinute} min over ${durationMs / 1000} s`);
+    const tick = () => {
+      const t = Math.min(1, (performance.now() - started) / durationMs);
+      const abs = startMinute + t * 1440;
+      if (t >= 1) {
+        cb({ done: true });
+        if (this.previews.get(group.id)?.stop === end) this.stopPreview(group.id);
+        else end();
+        return;
+      }
+      cb({ minute: Math.floor(abs) % 1440, day_offset: abs >= 1440 ? 1 : 0, done: false });
+    };
+    tick();
+    interval = window.setInterval(tick, 250);
+    return () => {
+      if (this.previews.get(group.id)?.stop === end) this.stopPreview(group.id);
+      else end();
+    };
+  }
+
   async subscribe(msg: Record<string, unknown>, cb: (ev: unknown) => void): Promise<Unsubscribe> {
+    if (msg.type === "keyframe_lights/preview/play") return this.subscribePlay(msg, cb);
     if (msg.type !== "keyframe_lights/status/subscribe") throw wsError("unknown_command", `Unknown command ${String(msg.type)}`);
     await delay(80);
     this.listeners.add(cb);
@@ -203,7 +275,7 @@ export class MockBackend {
         active_timeline_id: timeline?.id ?? null,
         previous_keyframe_id: prev,
         next_keyframe_id: next,
-        previewing: false,
+        previewing: this.previews.has(group.id),
       };
       out[group.id] = st;
     }
