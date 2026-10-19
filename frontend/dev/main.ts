@@ -1,0 +1,37 @@
+import "../src/keyframe-lights-panel";
+import { createMockHass } from "./mock-hass";
+
+const params = new URLSearchParams(location.search);
+const hass = createMockHass({ latency: Number(params.get("latency") ?? 120), log: params.has("log") });
+
+const root = document.documentElement;
+const themeBtn = document.getElementById("theme") as HTMLButtonElement;
+const setTheme = (dark: boolean) => {
+  root.dataset.theme = dark ? "dark" : "light";
+  themeBtn.textContent = dark ? "Light" : "Dark";
+  hass.themes = { darkMode: dark };
+};
+setTheme(params.get("theme") ? params.get("theme") === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
+themeBtn.addEventListener("click", () => setTheme(root.dataset.theme !== "dark"));
+
+const panel = document.createElement("keyframe-lights-panel");
+panel.hass = hass;
+panel.route = { prefix: "/keyframe-lights", path: "" };
+panel.panel = { component_name: "keyframe-lights-panel", url_path: "keyframe-lights", title: "Keyframe Lights" };
+
+// Home Assistant calls a screen "narrow" below 870px.
+const narrowQuery = matchMedia("(max-width: 870px)");
+const applyNarrow = () => (panel.narrow = narrowQuery.matches);
+applyNarrow();
+narrowQuery.addEventListener("change", applyNarrow);
+
+const flash = document.getElementById("menu-flash") as HTMLElement;
+panel.addEventListener("hass-toggle-menu", () => {
+  flash.hidden = false;
+  setTimeout(() => (flash.hidden = true), 1200);
+});
+
+document.getElementById("root")!.append(panel);
+
+// Handy in the console: window.mock.emitStatus(), window.mock.config
+(window as unknown as { mock: unknown }).mock = hass.mock;

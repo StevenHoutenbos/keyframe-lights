@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Keyframe Lights panel (mock)</title>
+    <link rel="icon" href="data:," />
+    <style>
+      /* A subset of Home Assistant's default theme variables. */
+      :root {
+        --primary-color: #03a9f4;
+        --text-primary-color: #ffffff;
+        --primary-background-color: #fafafa;
+        --secondary-background-color: #e5e5e5;
+        --card-background-color: #ffffff;
+        --primary-text-color: #212121;
+        --secondary-text-color: #727272;
+        --disabled-text-color: #bdbdbd;
+        --divider-color: rgba(0, 0, 0, 0.12);
+        --error-color: #db4437;
+        --warning-color: #ffa600;
+        --success-color: #43a047;
+        --app-header-background-color: #03a9f4;
+        --app-header-text-color: #ffffff;
+        --ha-card-border-radius: 12px;
+        color-scheme: light;
+      }
+      :root[data-theme="dark"] {
+        --primary-color: #03a9f4;
+        --primary-background-color: #111111;
+        --secondary-background-color: #282828;
+        --card-background-color: #1c1c1c;
+        --primary-text-color: #e1e1e1;
+        --secondary-text-color: #9b9b9b;
+        --disabled-text-color: #6f6f6f;
+        --divider-color: rgba(225, 225, 225, 0.12);
+        --app-header-background-color: #101e24;
+        --app-header-text-color: #e1e1e1;
+        color-scheme: dark;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--primary-background-color);
+        font-family: Roboto, system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      #devbar {
+        position: fixed;
+        right: 8px;
+        bottom: 8px;
+        z-index: 100;
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        font: 12px system-ui, sans-serif;
+        background: rgba(0, 0, 0, 0.7);
+        color: #fff;
+        padding: 4px 8px;
+        border-radius: 14px;
+      }
+      #devbar button {
+        font: inherit;
+        border: 1px solid rgba(255, 255, 255, 0.4);
+        background: transparent;
+        color: inherit;
+        border-radius: 10px;
+        padding: 2px 8px;
+        cursor: pointer;
+      }
+      #root {
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <div id="devbar">
+      <span>mock</span>
+      <button id="theme" type="button">Dark</button>
+      <span id="menu-flash" hidden>hass-toggle-menu</span>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

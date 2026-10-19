@@ -1,0 +1,73 @@
+# Keyframe Lights panel
+
+The sidebar panel of the Keyframe Lights integration: Lit 3 + TypeScript, bundled by Vite into a single ES module at
+`custom_components/keyframe_lights/frontend/keyframe-lights-panel.js`. That built file is committed, because HACS ships it as is.
+
+Words in the UI follow [`CONTEXT.md`](../CONTEXT.md). The WebSocket contract is in [`docs/plan.md`](../docs/plan.md).
+
+## Commands
+
+```sh
+cd frontend
+npm install
+npm run dev        # mock backend at http://localhost:5173/dev/
+npm run typecheck  # tsc --noEmit
+npm run build      # writes ../custom_components/keyframe_lights/frontend/keyframe-lights-panel.js
+```
+
+Run `npm run build` and commit the bundle whenever you change `src/`.
+
+## Developing without Home Assistant
+
+`npm run dev` serves `dev/index.html`. That page mounts `<keyframe-lights-panel>` with a fake `hass` object (`dev/mock-hass.ts`) that handles every `keyframe_lights/*` command against in-memory sample data:
+
+- Two Light Groups (Living room, Kitchen).
+- Lights with different capabilities: white only, colour, colour + white, and brightness only. One light is unavailable and two are not in a group.
+- Scenes with a Scene Default and per-light Light Settings.
+- A Weekdays and a Weekend Timeline that use Clock Keyframes and Solar Keyframes. The Solar Keyframes use sunrise, solar noon, sunset, dawn, dusk and a sun elevation.
+
+`dev/mock-engine.ts` is a rough stand-in for the Python engine and is not a reference. It approximates Sun Events, Compression, the Clamp Window, Yearly Spans and Pinning. Its Blend/Fade is linear and uses the Easing Curve. Its validation is simplified.
+
+The mock never connects to a real Home Assistant.
+
+URL options:
+
+- `?theme=dark` or `?theme=light`: pick the starting theme. The mock button in the corner switches it.
+- `?latency=500`: add latency to each fake command.
+- `?log`: log every command to the console.
+
+In the console, `mock.emitStatus()` pushes a status event and `mock.config` shows the saved config.
+
+Below 870 px the page sets `narrow`, as Home Assistant does. The toolbar then shows the menu button, which fires `hass-toggle-menu`.
+
+## Layout
+
+```
+src/
+  keyframe-lights-panel.ts   root element: loading, status subscription, draft/Save/Discard, in-panel dialogs and toasts
+  api.ts                     WebSocket command wrappers
+  types.ts                   wire types mirroring engine/model.py to_dict shapes
+  defaults.ts, util.ts, styles.ts, icons.ts
+  components/
+    kl-groups-view.ts        Light Groups list with live status
+    kl-group-editor.ts       tabs + validation summary for the draft Light Group
+    kl-group-settings.ts     name, member lights, Hold Policy, update interval
+    kl-scene-library.ts      Scenes, Scene Default, per-light Light Settings, Capture
+    kl-light-setting-editor.ts
+    kl-timeline-editor.ts    Timelines/weekdays, date slider, evaluate (debounced), keyframe add/sort
+    kl-timeline-track.ts     24 h track: Yearly Span bands, draggable Clock Keyframes, colour strips, playhead
+    kl-keyframe-inspector.ts all keyframe fields
+dev/                         mock backend + sample data (not bundled)
+```
+
+## How the panel behaves
+
+- The panel uses no `ha-*` elements, because a `panel_custom` can't rely on them being loaded. All styling comes from Home Assistant theme variables (`--primary-color`, `--card-background-color`, `--primary-text-color`, `--divider-color`, …) with fallbacks, so light and dark themes both work.
+- You edit a draft copy of a Light Group. Nothing is stored until you press Save (`group/save`).
+- The draft is validated after each change, with a short delay (`validate`). Issues show inline and on the tabs. Save stays disabled while any issue has error severity.
+- If you leave a Light Group with unsaved changes, the panel asks you to confirm in its own dialog. It never uses a browser dialog.
+- The colour strips come from `evaluate`, sent with the unsaved draft. The panel debounces these calls. If the draft can't be evaluated yet (`evaluation_failed`), the panel shows a hint instead of an error.
+- Keyboard:
+  - Tabs: arrow keys.
+  - Clock Keyframe on the track: ←/→ moves 5 min, Shift moves 1 min, PageUp/PageDown move 1 h.
+  - Dialogs: Esc cancels.
