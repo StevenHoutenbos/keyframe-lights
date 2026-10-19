@@ -117,8 +117,8 @@ def test_capability_issues():
         "light.ct": CT_ONLY,  # 1800 K below 2200 K
         "light.rgb": CT_ONLY,  # rgb on a CT-only light
         "light.colour": COLOR_ONLY,  # CT on colour-only: emulated, no warning
-        "light.dim": DIMMABLE,  # colour ignored
-        "light.switch": ON_OFF,  # brightness and colour ignored
+        "light.dim": DIMMABLE,  # colour from the Scene Default: expected, not reported
+        "light.switch": ON_OFF,  # brightness ignored (Scene Default colour not reported)
         "light.off": DIMMABLE,  # off: nothing to report
     }
     issues = scene_capability_issues(scene, caps)
@@ -127,10 +127,26 @@ def test_capability_issues():
     by_light = {}
     for issue in issues:
         by_light.setdefault(issue.entity_id, []).append(issue.message)
-    assert set(by_light) == {"light.full", "light.ct", "light.rgb", "light.dim", "light.switch"}
-    assert len(by_light["light.switch"]) == 2
+    assert set(by_light) == {"light.full", "light.ct", "light.rgb", "light.switch"}
+    assert len(by_light["light.switch"]) == 1
     assert "2000 K" in by_light["light.full"][0]
     assert "nearest 2200 K" in by_light["light.rgb"][0]  # red -> ~1000 K, clamped to the light's minimum
+
+
+def test_own_colour_on_lights_without_colour_is_reported():
+    """Regression: a Scene Default colour used to raise a warning for every dimmer and
+    switch in every Scene; only a colour set on the light itself is worth reporting."""
+    scene = _scene(
+        default=LightSetting(brightness=100, color_temp_kelvin=2700),
+        dim=LightSetting(color_temp_kelvin=3000),
+        switch=LightSetting(rgb_color=(255, 0, 0)),
+    )
+    caps = {"light.dim": DIMMABLE, "light.switch": ON_OFF, "light.other": DIMMABLE}
+    issues = scene_capability_issues(scene, caps)
+    assert sorted((i.entity_id, i.message.split("; ")[1]) for i in issues) == [
+        ("light.dim", "colour ignored"),
+        ("light.switch", "colour ignored"),
+    ]
 
 
 def test_no_issues_when_everything_fits():

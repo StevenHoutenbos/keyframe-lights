@@ -231,6 +231,15 @@ def validate_timeline(
     if not timeline.keyframes:
         return [issue("no_keyframes", "has no keyframes")]
 
+    position = {keyframe.id: index for index, keyframe in enumerate(timeline.keyframes, start=1)}
+
+    def name(keyframe: Keyframe) -> str:
+        """How the panel names a keyframe: "Solar Keyframe 2 'Evening'". Ids are random."""
+        kind = "Clock Keyframe" if keyframe.kind is KeyframeKind.CLOCK else "Solar Keyframe"
+        scene = group.scenes.get(keyframe.scene_id)
+        label = f"{kind} {position[keyframe.id]}"
+        return label if scene is None or not scene.name else f"{label} '{scene.name}'"
+
     issues: list[ValidationIssue] = []
     spans: list[tuple[Keyframe, tuple[float, float]]] = []
     for keyframe in timeline.keyframes:
@@ -238,7 +247,7 @@ def validate_timeline(
             issues.append(
                 issue(
                     "unknown_scene",
-                    f"keyframe {keyframe.id} uses unknown scene '{keyframe.scene_id}'",
+                    f"{name(keyframe)} uses an unknown Scene",
                     keyframe.id,
                     scene_id=keyframe.scene_id,
                 )
@@ -250,14 +259,14 @@ def validate_timeline(
             except ValueError:
                 problem = "uses a Sun Event that never occurs at this location"
         if problem is not None:
-            issues.append(issue("invalid_keyframe", f"keyframe {keyframe.id} {problem}", keyframe.id))
+            issues.append(issue("invalid_keyframe", f"{name(keyframe)} {problem}", keyframe.id))
 
     for keyframe, span in spans:
         if span[0] < 0 or span[1] >= DAY_MINUTES:
             issues.append(
                 issue(
                     "overlap",
-                    f"Yearly Span of keyframe {keyframe.id} ({_fmt_span(span)}) crosses midnight",
+                    f"Yearly Span of {name(keyframe)} ({_fmt_span(span)}) crosses midnight",
                     keyframe.id,
                 )
             )
@@ -265,14 +274,14 @@ def validate_timeline(
         ids = (first.id, second.id)
         if second_span[1] < first_span[0]:
             message = (
-                f"keyframe {second.id} ({_fmt_span(second_span)}) always falls before keyframe "
-                f"{first.id} ({_fmt_span(first_span)}), which precedes it in the Timeline"
+                f"{name(second)} ({_fmt_span(second_span)}) always falls before "
+                f"{name(first)} ({_fmt_span(first_span)}), which precedes it in the Timeline"
             )
             issues.append(issue("order", message, *ids))
         elif second_span[0] <= first_span[1]:
             message = (
-                f"Yearly Spans of keyframe {first.id} ({_fmt_span(first_span)}) and keyframe "
-                f"{second.id} ({_fmt_span(second_span)}) overlap"
+                f"Yearly Spans of {name(first)} ({_fmt_span(first_span)}) and "
+                f"{name(second)} ({_fmt_span(second_span)}) overlap"
             )
             issues.append(issue("overlap", message, *ids))
     return issues

@@ -166,8 +166,8 @@ class KeyframeLightsRuntime:
             controller.async_stop()
         async_dispatcher_send(self.hass, SIGNAL_GROUP_REMOVED, group_id)
         device_registry = dr.async_get(self.hass)
-        if (device := device_registry.async_get_device(identifiers={(DOMAIN, group_id)})) is not None:
-            device_registry.async_update_device(device.id, remove_config_entry_id=self.entry.entry_id)
+        if (device := self._group_device(device_registry, group_id)) is not None:
+            device_registry.async_remove_device(device.id)
         ir.async_delete_issue(self.hass, DOMAIN, _issue_id(group_id))
         self._async_notify_status()
 
@@ -247,9 +247,17 @@ class KeyframeLightsRuntime:
 
     def _rename_device(self, group: LightGroup) -> None:
         device_registry = dr.async_get(self.hass)
-        device = device_registry.async_get_device(identifiers={(DOMAIN, group.id)})
+        device = self._group_device(device_registry, group.id)
         if device is not None and device.name != group.name:
             device_registry.async_update_device(device.id, name=group.name)
+
+    def _group_device(self, device_registry: dr.DeviceRegistry, group_id: str) -> dr.DeviceEntry | None:
+        """The Light Group's device. HA 2026.10 deprecates async_get_device (identifiers
+        are only unique per config entry); older releases lack its replacement."""
+        identifier = (DOMAIN, group_id)
+        if (by_identifier := getattr(device_registry, "async_get_device_by_identifier", None)) is not None:
+            return by_identifier(identifier, self.entry.entry_id)
+        return device_registry.async_get_device(identifiers={identifier})
 
     def _remove_orphaned_devices(self) -> None:
         """Devices of groups that no longer exist (e.g. config restored from backup)."""
@@ -257,7 +265,7 @@ class KeyframeLightsRuntime:
         for device in dr.async_entries_for_config_entry(device_registry, self.entry.entry_id):
             group_ids = {ident for domain, ident in device.identifiers if domain == DOMAIN}
             if group_ids and not group_ids & set(self._config.groups):
-                device_registry.async_update_device(device.id, remove_config_entry_id=self.entry.entry_id)
+                device_registry.async_remove_device(device.id)
 
 
 def _issue_id(group_id: str) -> str:

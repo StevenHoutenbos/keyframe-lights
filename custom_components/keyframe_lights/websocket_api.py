@@ -18,6 +18,7 @@ from homeassistant.helpers import entity_registry as er
 from .const import DOMAIN
 from .engine import color, evaluate, scene, solar, timeline
 from .engine.model import Capabilities, KeyframeKind, LightGroup, Location, Segment
+from .schema import group_problem
 
 if TYPE_CHECKING:
     from .runtime import KeyframeLightsRuntime
@@ -63,6 +64,9 @@ def _get_runtime(
 
 
 def _parse_group(connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> LightGroup | None:
+    if (problem := group_problem(msg["group"])) is not None:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, f"Invalid Light Group: {problem}")
+        return None
     try:
         return LightGroup.from_dict(msg["group"])
     except _PARSE_ERRORS as err:

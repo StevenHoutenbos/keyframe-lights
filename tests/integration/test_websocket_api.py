@@ -187,6 +187,105 @@ async def test_validate_rejects_malformed_group(client) -> None:
     assert msg["error"]["code"] == "invalid_format"
 
 
+def _mutated(change: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+    data = GROUP.to_dict()
+    change(data)
+    return data
+
+
+MALFORMED = {
+    "interval null": lambda g: g.update(update_interval_s=None),
+    "interval string": lambda g: g.update(update_interval_s="30"),
+    "interval 0": lambda g: g.update(update_interval_s=0),
+    "lights string": lambda g: g.update(lights="light.lamp"),
+    "lights not light": lambda g: g.update(lights=["switch.lamp"]),
+    "name null": lambda g: g.update(name=None),
+    "brightness string": lambda g: g["scenes"]["day"].update(default={"on": True, "brightness": "x"}),
+    "brightness 250": lambda g: g["scenes"]["day"].update(default={"brightness": 250}),
+    "rgb two values": lambda g: g["scenes"]["day"].update(default={"rgb_color": [1, 2]}),
+    "kelvin string": lambda g: g["scenes"]["day"].update(default={"color_temp_kelvin": "warm"}),
+    "weekday 9": lambda g: g["timelines"]["weekday"].update(weekdays=[0, 9]),
+    "clock 25:00": lambda g: g["timelines"]["weekday"]["keyframes"][0].update(clock_time="25:00"),
+    "fade negative": lambda g: g["timelines"]["weekday"]["keyframes"][0]["transition"].update(
+        fade_minutes=-5
+    ),
+    "fade string": lambda g: g["timelines"]["weekday"]["keyframes"][0]["transition"].update(fade_minutes="x"),
+    "unknown easing": lambda g: g["timelines"]["weekday"]["keyframes"][0]["transition"]["easing"].update(
+        preset="bouncy"
+    ),
+    "bezier three": lambda g: g["timelines"]["weekday"]["keyframes"][0]["transition"]["easing"].update(
+        bezier=[0, 0, 1]
+    ),
+    "compression null": lambda g: g["timelines"]["weekday"]["keyframes"][1]["sun"].update(compression=None),
+    "elevation string": lambda g: g["timelines"]["weekday"]["keyframes"][1]["sun"].update(elevation="x"),
+    "unknown sun event": lambda g: g["timelines"]["weekday"]["keyframes"][1]["sun"].update(event="moonrise"),
+    "key/id mismatch": lambda g: g["scenes"].update(other=g["scenes"]["day"]),
+    "dimmer response point": lambda g: g.update(dimmer_responses={"light.lamp": [[0.5]]}),
+}
+
+
+@pytest.mark.parametrize("change", MALFORMED.values(), ids=MALFORMED.keys())
+@pytest.mark.parametrize("command", ["validate", "group/save"])
+async def test_malformed_groups_are_rejected_not_stored(
+    client, runtime: FakeRuntime, command, change
+) -> None:
+    """Regression: these parsed fine and were stored, then failed on every update (or
+    at the next start, e.g. a null update interval)."""
+    msg = await _call(client, f"keyframe_lights/{command}", group=_mutated(change))
+    assert not msg["success"]
+    assert msg["error"]["code"] == "invalid_format"
+    assert runtime.saved == runtime.validated == []
+
+
+async def test_every_model_field_passes_the_schema(client, runtime: FakeRuntime) -> None:
+    """A group using every field the panel can send is accepted unchanged."""
+    from custom_components.keyframe_lights.engine.model import (
+        ClampWindow,
+        Direction,
+        EasingCurve,
+        LightOptions,
+        Transition,
+        TransitionKind,
+    )
+
+    sun = SunSpec(
+        event=SunEventKind.ELEVATION,
+        elevation=-4.5,
+        direction=Direction.SETTING,
+        offset_minutes=-15,
+        compression=40.0,
+        clamp=ClampWindow(earliest=time(17, 0), latest=None),
+    )
+    evening = replace(
+        EVENING,
+        sun=sun,
+        transition=Transition(
+            kind=TransitionKind.FADE, fade_minutes=12.5, easing=EasingCurve(bezier=(0.2, 0, 0.4, 1))
+        ),
+        auto_on=True,
+        reset_dimmer=True,
+    )
+    group = replace(
+        GROUP,
+        scenes={
+            "day": Scene(
+                id="day", name="Day", default=LightSetting(on=True, brightness=55.5, color_temp_kelvin=3000)
+            ),
+            "night": Scene(
+                id="night",
+                name="Night",
+                lights={"light.lamp": LightSetting(on=False, rgb_color=(255, 120, 0))},
+            ),
+        },
+        timelines={"weekday": replace(GROUP.timelines["weekday"], keyframes=(MORNING, evening))},
+        dimmer_responses={"light.lamp": ((0.0, 1.0), (0.5, 0.2))},
+        light_options={"light.lamp": LightOptions(small_steps=True)},
+    )
+    msg = await _call(client, "keyframe_lights/group/save", group=group.to_dict())
+    assert msg["success"], msg
+    assert runtime.saved == [group]
+
+
 async def test_save_without_errors(client, runtime: FakeRuntime) -> None:
     warning = ValidationIssue(code="unsupported_setting", message="No colour", severity="warning")
     runtime.issues = [warning]

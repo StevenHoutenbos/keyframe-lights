@@ -89,22 +89,26 @@ def scene_capability_issues(scene: Scene, capabilities: dict[str, Capabilities])
 
     Checked for every light in `capabilities` (the group's lights), after the Scene
     Default merge; lights that are off in the scene are skipped. Colour temperature on a
-    colour-only light is shown via rgb and not reported.
+    colour-only light is shown via rgb and not reported. A light without any colour
+    control is only reported when its own Light Setting sets a colour: the Scene Default
+    applies to all lights, so a dimmer or switch not taking its colour is expected.
     """
     issues: list[ValidationIssue] = []
     for entity_id, caps in capabilities.items():
         setting = merge_light_setting(scene, entity_id)
         if setting.on is False:
             continue
-        has_colour = setting.color_temp_kelvin is not None or setting.rgb_color is not None
+        own = scene.lights.get(entity_id)
+        own_colour = own is not None and (own.color_temp_kelvin is not None or own.rgb_color is not None)
         if not caps.brightness:
             if setting.brightness is not None and setting.brightness < 100:
                 issues.append(_issue(scene, entity_id, f"{entity_id} can only switch on/off; shown at 100 %"))
-            if has_colour:
+            if own_colour:
                 issues.append(_issue(scene, entity_id, f"{entity_id} has no colour control; colour ignored"))
             continue
-        if has_colour and not (caps.color or caps.color_temp):
-            issues.append(_issue(scene, entity_id, f"{entity_id} has no colour control; colour ignored"))
+        if not (caps.color or caps.color_temp):
+            if own_colour:
+                issues.append(_issue(scene, entity_id, f"{entity_id} has no colour control; colour ignored"))
         elif setting.rgb_color is not None and not caps.color:
             kelvin = _clamp_kelvin(color.rgb_to_kelvin(setting.rgb_color), caps)
             issues.append(
