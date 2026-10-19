@@ -74,6 +74,10 @@ _Avoid_: Range, drift
 The emergency fallback when a Timeline's Yearly Spans overlap anyway (e.g. after the home location changed): a Solar Keyframe that would cross a neighbour is held just next to it, so keyframe order is kept until the Timeline is fixed.
 _Avoid_: Clamping, collision handling
 
+**Anchor**:
+What a keyframe's time is tied to: a clock time (Clock Keyframe) or a Sun Event plus offset (Solar Keyframe). Keyframes in different Light Groups with the same Anchor are *matching*, regardless of their Compression, Clamp Window or Scene.
+_Avoid_: Trigger, time slot
+
 **Clock Keyframe**:
 A keyframe anchored to a fixed time of day.
 _Avoid_: Static keyframe, timed keyframe
