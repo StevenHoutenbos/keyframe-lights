@@ -2,8 +2,11 @@ import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import { property, state } from "lit/decorators.js";
 
 import { errorMessage, evaluateTimeline, saveGroup, validateGroup } from "../api";
+import { applyBulk, refKey, selectMatching, type BulkResult, type ChangeRow, type KeyframeRef } from "../bulk-edit";
 import { icon, mdiAlertCircle, mdiChevronRight } from "../icons";
 import { sharedStyles } from "../styles";
+import "./kl-bulk-edit-panel";
+import type { BulkApplyDetail } from "./kl-bulk-edit-panel";
 import type {
   Config,
   EvaluateResponse,
@@ -19,7 +22,6 @@ import type {
 } from "../types";
 import {
   MINUTES_PER_DAY,
-  clone,
   cssRgb,
   dateFromDayOfYear,
   dayOfYear,
@@ -30,6 +32,7 @@ import {
   formatClock,
   formatDate,
   formatOffset,
+  NO_CAPABILITIES,
   hasErrors,
   isError,
   keyframeAnchorLabel,
@@ -45,16 +48,22 @@ const clampMinute = (m: number) => Math.max(0, Math.min(MINUTES_PER_DAY - 1, m))
 /** Coarser than the Timeline editor: a whole house is many evaluations. */
 const STEP_MINUTES = 10;
 
-interface Selection {
-  groupId: string;
-  keyframeId: string;
-}
-
-interface Drag extends Selection {
+interface Drag {
+  ref: KeyframeRef;
   pointerId: number;
   startX: number;
+  /** Where the grabbed keyframe was when the drag started. */
+  startMinute: number;
   moved: boolean;
   lane: HTMLElement;
+  /** Plain click on a keyframe of a multi-selection: select only it, unless it is dragged. */
+  collapse: boolean;
+}
+
+/** The state a bulk Apply can be undone to. */
+interface LastApply {
+  drafts: Record<string, LightGroup>;
+  rows: ChangeRow[];
 }
 
 function clampText(earliest: string | null, latest: string | null): string {
@@ -73,6 +82,8 @@ function activeTimeline(group: LightGroup, date: string): Timeline | undefined {
  * shared 24 h axis, with a thin colour strip per light. Keyframes can be dragged
  * (Clock Keyframes change their time, Solar Keyframes their offset from the Sun
  * Event); edits are kept as drafts per Light Group, validated, and saved together.
+ * Cmd/Ctrl- or Shift-click selects several keyframes across Light Groups; the
+ * selection is dragged together and bulk-edited in `kl-bulk-edit-panel`.
  */
 export class KlHouseView extends LitElement {
   @property({ attribute: false }) hass?: HomeAssistant;
@@ -90,14 +101,18 @@ export class KlHouseView extends LitElement {
   @state() private _evals: Record<string, EvaluateResponse | null> = {};
   @state() private _evalFailed: Record<string, boolean> = {};
   @state() private _issues: Record<string, ValidationIssue[]> = {};
-  @state() private _selected: Selection | null = null;
-  /** Live position of a keyframe being dragged, before its draft is updated. */
-  @state() private _dragMinute: number | null = null;
+  /** Selected keyframes, in the order they were selected. */
+  @state() private _selection: KeyframeRef[] = [];
+  /** Live shift of the selection being dragged, before the drafts are updated. */
+  @state() private _dragDelta: number | null = null;
+  @state() private _lastApply: LastApply | null = null;
   @state() private _saving = false;
   /** Where a dropped Solar Keyframe was put, until its re-evaluation arrives ("group/keyframe"). */
   @state() private _optimistic: Record<string, number> = {};
 
   private _drag?: Drag;
+  /** Focus that follows a pointerdown must not change the selection. */
+  private _pointerFocus = false;
   private _evalKeys: Record<string, string> = {};
   private _evalSeq: Record<string, number> = {};
   private _validateSeq: Record<string, number> = {};
@@ -227,53 +242,120 @@ export class KlHouseView extends LitElement {
   /** Minute of day of a keyframe on the shown date: Clock Keyframes from the draft,
    * Solar Keyframes from the latest evaluation. */
   private _minuteOf(groupId: string, kf: Keyframe): number | null {
-    if (this._dragMinute !== null && this._selected?.groupId === groupId && this._selected.keyframeId === kf.id) {
-      return this._dragMinute;
-    }
+    const base = this._baseMinute(groupId, kf);
+    if (base !== null && this._dragDelta !== null && this._isSelected(groupId, kf.id)) return clampMinute(base + this._dragDelta);
+    return base;
+  }
+
+  private _baseMinute = (groupId: string, kf: Keyframe): number | null => {
     if (kf.kind === "clock") return parseClock(kf.clock_time);
     const optimistic = this._optimistic[`${groupId}/${kf.id}`];
     if (optimistic !== undefined) return optimistic;
     const info = this._evals[groupId]?.keyframes.find((k) => k.keyframe_id === kf.id);
     return info ? parseClock(info.at) : null;
+  };
+
+  // --- selection ---------------------------------------------------------------------
+
+  /** Every Light Group as currently edited, by id. */
+  private get _groupMap(): Record<string, LightGroup> {
+    return { ...this.config.groups, ...this._drafts };
   }
 
-  /** Move a keyframe of the shown date's Active Timeline to `minute`. */
-  private _moveKeyframe(groupId: string, keyframeId: string, minute: number) {
-    const base = this._drafts[groupId] ?? this.config.groups[groupId];
-    if (!base) return;
-    const timeline = activeTimeline(base, this._date);
-    const current = timeline?.keyframes.find((k) => k.id === keyframeId);
-    if (!timeline || !current) return;
-    const from = current.kind === "clock" ? parseClock(current.clock_time) : this._minuteOf(groupId, current);
-    if (from === null || from === minute) return;
+  private _refFor(groupId: string, kf: Keyframe): KeyframeRef | null {
+    const group = this._drafts[groupId] ?? this.config.groups[groupId];
+    const timeline = group ? activeTimeline(group, this._date) : undefined;
+    return timeline ? { groupId, timelineId: timeline.id, keyframeId: kf.id } : null;
+  }
 
-    const group = clone(base);
-    const tl = group.timelines[timeline.id];
-    const kf = tl.keyframes.find((k) => k.id === keyframeId)!;
-    if (kf.kind === "clock") {
-      kf.clock_time = formatClock(minute);
-    } else if (kf.sun) {
-      // Keep following the sun: shift the offset by how far it was dragged today.
-      kf.sun.offset_minutes = Math.round((kf.sun.offset_minutes ?? 0) + (minute - from));
-    }
-    // Keep Timeline order matching the new times (only when every time is known).
-    const times = new Map(tl.keyframes.map((k) => [k.id, k.id === keyframeId ? minute : this._minuteOf(groupId, k)]));
-    if ([...times.values()].every((m) => m !== null)) {
-      tl.keyframes = [...tl.keyframes].sort((a, b) => times.get(a.id)! - times.get(b.id)!);
-    }
-    if (kf.kind === "solar") this._optimistic = { ...this._optimistic, [`${groupId}/${keyframeId}`]: minute };
+  /** The selected keyframes that are on the shown date's Active Timelines. */
+  private get _visibleSelection(): KeyframeRef[] {
+    const groups = this._groupMap;
+    return this._selection.filter((r) => {
+      const group = groups[r.groupId];
+      const timeline = group ? activeTimeline(group, this._date) : undefined;
+      return timeline?.id === r.timelineId && timeline.keyframes.some((k) => k.id === r.keyframeId);
+    });
+  }
 
-    const drafts = { ...this._drafts };
-    if (JSON.stringify(group) === JSON.stringify(this.config.groups[groupId])) {
-      delete drafts[groupId];
-      const issues = { ...this._issues };
-      delete issues[groupId];
-      this._issues = issues;
-    } else {
-      drafts[groupId] = group;
+  private _isSelected(groupId: string, keyframeId: string): boolean {
+    return this._selection.some((r) => r.groupId === groupId && r.keyframeId === keyframeId);
+  }
+
+  private _toggle(ref: KeyframeRef) {
+    const key = refKey(ref);
+    this._selection = this._selection.some((r) => refKey(r) === key)
+      ? this._selection.filter((r) => refKey(r) !== key)
+      : [...this._selection, ref];
+  }
+
+  private _selectMatching() {
+    const groups = this._groupMap;
+    const shown: Record<string, string | undefined> = {};
+    for (const g of Object.values(groups)) shown[g.id] = activeTimeline(g, this._date)?.id;
+    const before = this._visibleSelection;
+    const next = selectMatching(groups, shown, before);
+    this._selection = next;
+    const added = next.length - before.length;
+    toast(this, added ? `Added ${added} matching keyframe${added === 1 ? "" : "s"}` : "No matching keyframes in other Light Groups", "info");
+  }
+
+  // --- editing (drafts) -----------------------------------------------------------------
+
+  /** Replace the drafts; groups equal to what is stored stop being drafts. */
+  private _setDrafts(drafts: Record<string, LightGroup>) {
+    const next = { ...drafts };
+    const issues = { ...this._issues };
+    for (const [id, g] of Object.entries(next)) {
+      if (JSON.stringify(g) === JSON.stringify(this.config.groups[id])) delete next[id];
     }
-    this._drafts = drafts;
+    for (const id of Object.keys(issues)) if (!next[id]) delete issues[id];
+    this._drafts = next;
+    this._issues = issues;
     this._validateSoon();
+  }
+
+  /** Take the changed Light Groups of a bulk edit into the drafts. */
+  private _commit(result: BulkResult) {
+    const optimistic = { ...this._optimistic };
+    for (const [key, minute] of Object.entries(result.minutes)) {
+      const [groupId, keyframeId] = key.split("/");
+      const timelines = Object.values(result.groups[groupId]?.timelines ?? {});
+      const kf = timelines.flatMap((t) => t.keyframes).find((k) => k.id === keyframeId);
+      if (kf?.kind === "solar") optimistic[key] = minute;
+    }
+    this._optimistic = optimistic;
+    this._setDrafts({ ...this._drafts, ...result.groups });
+  }
+
+  /** Move keyframes by `delta` minutes: Clock Keyframes change their time, Solar Keyframes their offset. */
+  private _shift(refs: KeyframeRef[], delta: number) {
+    if (!delta || !refs.length) return;
+    const result = applyBulk(
+      {
+        groups: this._groupMap,
+        selection: refs,
+        capabilities: (id) => this.lights.find((l) => l.entity_id === id)?.capabilities ?? NO_CAPABILITIES,
+        minuteOf: this._baseMinute,
+      },
+      { keyframe: { shiftMinutes: delta }, light: {}, sceneChoices: {} },
+    );
+    // A drag is not an Apply; Undo would revert it too, so Undo is no longer offered.
+    this._lastApply = null;
+    this._commit(result);
+  }
+
+  private _onBulkApply(ev: CustomEvent<BulkApplyDetail>) {
+    this._lastApply = { drafts: this._drafts, rows: ev.detail.rows };
+    this._commit(ev.detail.result);
+  }
+
+  private _undo() {
+    if (!this._lastApply) return;
+    const { drafts } = this._lastApply;
+    this._lastApply = null;
+    this._optimistic = {};
+    this._setDrafts(drafts);
   }
 
   private _minuteAt(lane: HTMLElement, clientX: number): number {
@@ -289,10 +371,34 @@ export class KlHouseView extends LitElement {
   private _onMarkerDown(ev: PointerEvent, groupId: string, kf: Keyframe) {
     if (ev.button !== 0) return;
     ev.stopPropagation();
-    this._selected = { groupId, keyframeId: kf.id };
+    const ref = this._refFor(groupId, kf);
+    const startMinute = this._baseMinute(groupId, kf);
+    if (!ref) return;
+    this._pointerFocus = true;
+    const additive = ev.metaKey || ev.ctrlKey || ev.shiftKey;
+    const wasSelected = this._isSelected(groupId, kf.id);
+    if (additive) {
+      this._toggle(ref);
+      if (wasSelected) return;
+    } else if (!wasSelected) {
+      this._selection = [ref];
+    }
+    if (startMinute === null) return;
     const lane = (ev.currentTarget as HTMLElement).closest(".lane") as HTMLElement;
     (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
-    this._drag = { groupId, keyframeId: kf.id, pointerId: ev.pointerId, startX: ev.clientX, moved: false, lane };
+    this._drag = {
+      ref,
+      pointerId: ev.pointerId,
+      startX: ev.clientX,
+      startMinute,
+      moved: false,
+      lane,
+      collapse: !additive && wasSelected && this._selection.length > 1,
+    };
+  }
+
+  private _dragDeltaAt(drag: Drag, ev: PointerEvent): number {
+    return this._snap(this._minuteAt(drag.lane, ev.clientX), ev.shiftKey || ev.altKey) - drag.startMinute;
   }
 
   private _onMarkerMove(ev: PointerEvent) {
@@ -300,20 +406,30 @@ export class KlHouseView extends LitElement {
     if (!drag || drag.pointerId !== ev.pointerId) return;
     if (!drag.moved && Math.abs(ev.clientX - drag.startX) < 4) return;
     drag.moved = true;
-    this._dragMinute = this._snap(this._minuteAt(drag.lane, ev.clientX), ev.shiftKey || ev.altKey);
+    this._dragDelta = this._dragDeltaAt(drag, ev);
   }
 
   private _onMarkerUp(ev: PointerEvent) {
+    this._pointerFocus = false;
     const drag = this._drag;
     if (!drag || drag.pointerId !== ev.pointerId) return;
     this._drag = undefined;
+    this._dragDelta = null;
     if (drag.moved) {
-      const minute = this._snap(this._minuteAt(drag.lane, ev.clientX), ev.shiftKey || ev.altKey);
-      this._dragMinute = null;
-      this._moveKeyframe(drag.groupId, drag.keyframeId, minute);
-    } else {
-      this._dragMinute = null;
+      if (ev.type !== "pointercancel") this._shift(this._visibleSelection, this._dragDeltaAt(drag, ev));
+    } else if (drag.collapse) {
+      this._selection = [drag.ref];
     }
+  }
+
+  private _onMarkerFocus(groupId: string, kf: Keyframe) {
+    if (this._pointerFocus) {
+      this._pointerFocus = false;
+      return;
+    }
+    // Tabbing through keyframes follows focus, but never drops a multi-selection.
+    const ref = this._refFor(groupId, kf);
+    if (ref && this._selection.length <= 1 && !this._isSelected(groupId, kf.id)) this._selection = [ref];
   }
 
   private _onMarkerKey(ev: KeyboardEvent, groupId: string, kf: Keyframe) {
@@ -325,24 +441,32 @@ export class KlHouseView extends LitElement {
       PageDown: -60,
       PageUp: 60,
     };
+    const ref = this._refFor(groupId, kf);
+    if (!ref) return;
+    if (ev.key === "Escape" && this._selection.length) {
+      ev.preventDefault();
+      this._selection = [];
+      return;
+    }
     if (ev.key === "Enter" || ev.key === " ") {
       ev.preventDefault();
-      this._selected = { groupId, keyframeId: kf.id };
+      if (ev.metaKey || ev.ctrlKey || ev.shiftKey) this._toggle(ref);
+      else this._selection = [ref];
       return;
     }
     if (!(ev.key in deltas)) return;
-    const current = this._minuteOf(groupId, kf);
-    if (current === null) return;
+    if (this._minuteOf(groupId, kf) === null) return;
     ev.preventDefault();
-    this._selected = { groupId, keyframeId: kf.id };
-    this._moveKeyframe(groupId, kf.id, clampMinute(current + deltas[ev.key]));
+    if (!this._isSelected(groupId, kf.id)) this._selection = [ref];
+    this._shift(this._visibleSelection, deltas[ev.key]);
   }
 
   private _discard() {
     this._drafts = {};
     this._issues = {};
     this._optimistic = {};
-    this._dragMinute = null;
+    this._dragDelta = null;
+    this._lastApply = null;
   }
 
   private async _saveAll() {
@@ -350,6 +474,7 @@ export class KlHouseView extends LitElement {
     const drafts = Object.values(this._drafts);
     if (drafts.some((g) => hasErrors(this._issues[g.id] ?? []))) return;
     this._saving = true;
+    this._lastApply = null;
     const remaining = { ...this._drafts };
     let saved = 0;
     try {
@@ -409,7 +534,10 @@ export class KlHouseView extends LitElement {
           <div class="row actions">
             ${dirtyCount
               ? html`<span class="badge warn">${dirtyCount} Light Group${dirtyCount === 1 ? "" : "s"} changed</span>`
-              : html`<span class="muted small">Drag keyframes to move them. Arrow keys move a selected keyframe by 5 min.</span>`}
+              : html`<span class="muted small"
+                  >Drag keyframes to move them; arrow keys move the selection by 5 min. ⌘/Ctrl- or Shift-click selects several, across
+                  Light Groups.</span
+                >`}
             <span class="spacer"></span>
             <button class="btn" ?disabled=${!dirtyCount || this._saving} @click=${this._discard}>Discard</button>
             <button
@@ -506,10 +634,10 @@ export class KlHouseView extends LitElement {
   private _renderMarker(group: LightGroup, kf: Keyframe, errorIds: Set<string>) {
     const minute = this._minuteOf(group.id, kf);
     if (minute === null) return nothing;
-    const selected = this._selected?.groupId === group.id && this._selected.keyframeId === kf.id;
+    const selected = this._isSelected(group.id, kf.id);
     const scene = sceneName(group, kf.scene_id);
     const time = formatClock(minute);
-    const dragging = selected && this._dragMinute !== null;
+    const dragging = selected && this._dragDelta !== null;
     const cls = ["marker", kf.kind, selected ? "selected" : "", errorIds.has(kf.id) ? "error" : "", dragging ? "dragging" : ""].join(" ");
     const anchor = kf.kind === "solar" ? keyframeAnchorLabel(kf) : "";
     return html`<div
@@ -517,7 +645,7 @@ export class KlHouseView extends LitElement {
       style="left:${pct(minute)}"
       tabindex="0"
       role="slider"
-      aria-label="${group.name}: ${scene}"
+      aria-label="${group.name}: ${scene}${selected ? " (selected)" : ""}"
       aria-valuemin="0"
       aria-valuemax=${MINUTES_PER_DAY - 1}
       aria-valuenow=${minute}
@@ -528,7 +656,7 @@ export class KlHouseView extends LitElement {
       @pointerup=${this._onMarkerUp}
       @pointercancel=${this._onMarkerUp}
       @keydown=${(e: KeyboardEvent) => this._onMarkerKey(e, group.id, kf)}
-      @focus=${() => !selected && (this._selected = { groupId: group.id, keyframeId: kf.id })}
+      @focus=${() => this._onMarkerFocus(group.id, kf)}
     >
       <span class="stem"></span>
       <span class="head">
@@ -556,11 +684,27 @@ export class KlHouseView extends LitElement {
   }
 
   private _renderSelection(date: string) {
-    const sel = this._selected;
+    const visible = this._visibleSelection;
+    if (visible.length > 1) {
+      return html`<kl-bulk-edit-panel
+        .hass=${this.hass}
+        .groups=${this._groupMap}
+        .selection=${visible}
+        .lights=${this.lights}
+        .minuteOf=${this._baseMinute}
+        .report=${this._lastApply?.rows ?? null}
+        @bulk-apply=${this._onBulkApply}
+        @bulk-undo=${this._undo}
+        @select-matching=${this._selectMatching}
+        @clear-selection=${() => (this._selection = [])}
+        @toggle-keyframe=${(ev: CustomEvent<KeyframeRef>) => this._toggle(ev.detail)}
+      ></kl-bulk-edit-panel>`;
+    }
+    const sel = visible[0];
     const group = sel ? (this._drafts[sel.groupId] ?? this.config.groups[sel.groupId]) : undefined;
     const timeline = group ? activeTimeline(group, date) : undefined;
     const kf = timeline?.keyframes.find((k) => k.id === sel?.keyframeId);
-    if (!sel || !group || !kf) return nothing;
+    if (!sel || !group || !kf) return this._lastApply ? html`<div class="card selection">${this._renderUndoRow()}</div>` : nothing;
     const minute = this._minuteOf(group.id, kf);
     const saved = this.config.groups[group.id];
     const savedKf = saved ? activeTimeline(saved, date)?.keyframes.find((k) => k.id === kf.id) : undefined;
@@ -572,6 +716,9 @@ export class KlHouseView extends LitElement {
         <strong>${sceneName(group, kf.scene_id)}</strong>
         <span class="muted">in ${group.name} · ${timeline!.name}</span>
         <span class="spacer"></span>
+        <button class="btn" @click=${this._selectMatching} title="Add keyframes in other Light Groups with the same Anchor">
+          Select matching
+        </button>
         <button class="btn" @click=${() => fire(this, "open-group", group.id)}>Open Light Group</button>
       </div>
       <div class="row muted small">
@@ -591,6 +738,14 @@ export class KlHouseView extends LitElement {
           : nothing}
       </div>
       ${kf.kind === "solar" ? this._renderSolarNote(group.id, kf, minute) : nothing}
+      ${this._lastApply ? this._renderUndoRow() : nothing}
+    </div>`;
+  }
+
+  private _renderUndoRow() {
+    return html`<div class="row small">
+      <span class="muted">The last bulk change can still be undone.</span>
+      <button class="btn" @click=${this._undo}>Undo last change</button>
     </div>`;
   }
 
@@ -749,6 +904,8 @@ export class KlHouseView extends LitElement {
         color: var(--kl-primary);
         cursor: ew-resize;
         touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
         outline: none;
         z-index: 1;
       }
