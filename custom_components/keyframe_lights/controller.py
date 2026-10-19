@@ -823,13 +823,17 @@ class GroupController:
             self._track(self._async_log_switched_on(new, context))
             self._notify()
             return True
-        if self.held_group or eid in self.held_lights:
-            return False  # on Manual Hold: the Timeline leaves it alone
         self._evaluate(now)
         result = self._targets(now)
         target = result[0].lights.get(eid) if result is not None else None
         if target is None or not target.on:
-            return False  # off on the Timeline: a Manual Change (Hold Policy)
+            return False  # off on the Timeline: a Manual Change (Hold Policy), or stays held
+        if self.held_group or eid in self.held_lights:
+            # Switching a light on means "light now": it ends the Manual Hold (the group's,
+            # or under Hold Light that light's) and the Timeline takes over again.
+            self._track(self.async_release_hold(None if self.held_group else eid))
+            self._track(self._async_log_switched_on(new, context))
+            return True
         _LOGGER.debug("%s: %s switched on, sending its target", self.group.id, eid)
         self._forget_light(eid)
         self._track(self._async_apply_now(now, None, [eid]))

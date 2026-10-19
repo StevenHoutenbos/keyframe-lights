@@ -249,3 +249,52 @@ async def test_switch_on_while_previewing_is_ignored(hass, config_entry, lights,
     await hass.async_block_till_done()
     assert status(runtime)["is_on"] is False
     assert call_counts(lights) == counts
+
+
+@pytest.mark.parametrize(
+    ("policy", "manual_hold"),
+    [
+        (HoldPolicy.HOLD_GROUP, {"group": True, "lights": []}),
+        (HoldPolicy.HOLD_LIGHT, {"group": False, "lights": ["light.a"]}),
+    ],
+)
+async def test_switch_on_ends_the_manual_hold(
+    hass, config_entry, lights, hass_storage, noon, policy, manual_hold
+) -> None:
+    """Switched off in the Hue app (a Manual Change: held), then on again there: the
+    hold ends and the lights are back on the Timeline at once."""
+    runtime = await start(hass, config_entry, hass_storage, make_group(hold_policy=policy), on=True)
+    await settle(hass, noon)
+    lights["light.a"].external(on=False)
+    await hass.async_block_till_done()
+    assert status(runtime)["manual_hold"] == manual_hold
+    await settle(hass, noon)
+
+    lights["light.a"].external(brightness=255, kelvin=2700)
+    await hass.async_block_till_done()
+
+    assert status(runtime)["manual_hold"] == {"group": False, "lights": []}
+    assert status(runtime)["hold_cause"] is None
+    assert brightness_pct(hass, "light.a") == 80
+    assert kelvin(hass, "light.a") == 4000
+    await settle(hass, noon, controller_module.CONFIRM_S + 1)
+    assert status(runtime)["manual_hold"] == {"group": False, "lights": []}
+
+
+async def test_switch_on_against_the_timeline_keeps_the_hold(
+    hass, config_entry, lights, hass_storage, noon
+) -> None:
+    """Held, and the light switched on is off on the Timeline: the hold stays."""
+    group = a_off_in_the_day_scene(HoldPolicy.HOLD_GROUP)
+    runtime = await start(hass, config_entry, hass_storage, group, on=True)
+    await settle(hass, noon)
+    lights["light.b"].external(brightness=40)
+    await hass.async_block_till_done()
+    assert status(runtime)["manual_hold"]["group"] is True
+    await settle(hass, noon)
+
+    lights["light.a"].external(brightness=255)
+    await hass.async_block_till_done()
+
+    assert status(runtime)["manual_hold"]["group"] is True
+    assert hass.states.get("light.a").state == "on"
