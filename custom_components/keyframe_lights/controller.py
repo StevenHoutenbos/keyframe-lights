@@ -789,6 +789,11 @@ class GroupController:
         switched_on = old.state == STATE_OFF and new.state == STATE_ON and not self._in_flight(eid)
         if switched_on and not self.paused and self._async_member_switched_on(new, event.context):
             return
+        # Switched off from outside and now every member is off: as if the Group Light
+        # was switched off, not a Manual Change. Same in-flight guard as above.
+        switched_off = old.state == STATE_ON and new.state == STATE_OFF and not self._in_flight(eid)
+        if switched_off and self.is_on and self._async_all_switched_off(new, event.context):
+            return
         if not self.is_on or self.paused or self.held_group or eid in self.held_lights:
             return  # the Timeline is not driving this light right now
         last = self._last_sent.get(eid)
@@ -820,7 +825,7 @@ class GroupController:
             self._release_holds()
             self._evaluate(now)
             self._track(self._async_take_control(now, None))
-            self._track(self._async_log_switched_on(new, context))
+            self._track(self._async_log_switched(new, context, "on"))
             self._notify()
             return True
         self._evaluate(now)
@@ -832,17 +837,36 @@ class GroupController:
             # Switching a light on means "light now": it ends the Manual Hold (the group's,
             # or under Hold Light that light's) and the Timeline takes over again.
             self._track(self.async_release_hold(None if self.held_group else eid))
-            self._track(self._async_log_switched_on(new, context))
+            self._track(self._async_log_switched(new, context, "on"))
             return True
         _LOGGER.debug("%s: %s switched on, sending its target", self.group.id, eid)
         self._forget_light(eid)
         self._track(self._async_apply_now(now, None, [eid]))
         return True
 
-    async def _async_log_switched_on(self, new: State, context: Context) -> None:
+    @callback
+    def _async_all_switched_off(self, new: State, context: Context) -> bool:
+        """A member light was switched off from outside and no member is on any more
+        (e.g. a Hue group or the app switched the room off): the Light Group is off, as
+        if by its Group Light. No Manual Change and no hold; reports from the members
+        switched off just before, still awaiting confirmation, are dropped. True when
+        handled."""
+        if any(self._light_state(eid) == STATE_ON for eid in self.group.lights):
+            return False
+        self.is_on = False
+        self._release_holds()
+        self._cancel_stagger()
+        self._forget_lights()  # also cancels pending confirmations
+        self._track(self._async_log_switched(new, context, "off"))
+        self._notify()
+        return True
+
+    async def _async_log_switched(self, new: State, context: Context, on_off: str) -> None:
         source = self._runtime.origins.resolve(context)
         who = manual_change.describe_source(source, await self._async_source_name(source))
-        _LOGGER.info("Keyframe Lights: %s switched on: %s switched on %s", self.group.name, new.name, who)
+        _LOGGER.info(
+            "Keyframe Lights: %s switched %s: %s switched %s %s", self.group.name, on_off, new.name, on_off, who
+        )
 
     async def _async_source_name(self, source: manual_change.Source) -> str | None:
         if source.source == manual_change.SOURCE_USER:

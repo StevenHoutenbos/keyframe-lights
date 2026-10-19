@@ -11,7 +11,7 @@ A set of lights (typically one room) that share a scene library, a set of Timeli
 _Avoid_: Room, zone, area
 
 **Manual Change**:
-A change to a light in a Light Group made by something other than the plugin or its Group Light (another app, automation or scene). A light going unavailable (e.g. switched off at the wall) is not a Manual Change; it rejoins the Timeline when it returns. Neither is switching a light on while its Light Group is off (that switches the whole group on, as its Group Light would) or while the Timeline has it on (it is just put at the Timeline's values).
+A change to a light in a Light Group made by something other than the plugin or its Group Light (another app, automation or scene). A light going unavailable (e.g. switched off at the wall) is not a Manual Change; it rejoins the Timeline when it returns. Neither is switching a light on while its Light Group is off (that switches the whole group on, as its Group Light would) or while the Timeline has it on (it is just put at the Timeline's values), nor switching off the last light that was on (that switches the whole group off).
 _Avoid_: Override, external change
 
 **Hold Policy**:
