@@ -32,6 +32,7 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run typecheck
+      - run: npm test
       - run: npm run build
       - name: Committed bundle is up to date
         run: git diff --exit-code -- ../custom_components/keyframe_lights/frontend/
