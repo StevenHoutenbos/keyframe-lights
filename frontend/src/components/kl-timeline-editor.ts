@@ -3,7 +3,7 @@ import { property, state } from "lit/decorators.js";
 
 import { errorCode, errorMessage, evaluateTimeline } from "../api";
 import { newClockKeyframe, newSolarKeyframe, newTimeline } from "../defaults";
-import { icon, mdiAlert, mdiAlertCircle, mdiClockOutline, mdiCopy, mdiDelete, mdiMinus, mdiPlus, mdiWeatherSunny } from "../icons";
+import { icon, mdiAlert, mdiAlertCircle, mdiChevronRight, mdiClockOutline, mdiCopy, mdiDelete, mdiMinus, mdiPlus, mdiWeatherSunny } from "../icons";
 import { sharedStyles } from "../styles";
 import type {
   EvaluateResponse,
@@ -46,6 +46,18 @@ import "./kl-timeline-track";
 
 const ZOOMS = [1, 2, 3, 4, 6, 8];
 
+/** Per-browser memory of whether the Timelines card shows the name and weekday fields. */
+const TIMELINES_EXPANDED_KEY = "keyframe-lights:timelines-expanded";
+const WEEKDAY_CODES = new Set(["weekday_gap", "weekday_overlap"]);
+
+function loadTimelinesExpanded(): boolean {
+  try {
+    return localStorage.getItem(TIMELINES_EXPANDED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 /** Timelines with weekday assignment, the 24 h track and the keyframe inspector. */
 export class KlTimelineEditor extends LitElement {
   @property({ attribute: false }) hass?: HomeAssistant;
@@ -66,6 +78,7 @@ export class KlTimelineEditor extends LitElement {
   @state() private _evaluation: EvaluateResponse | null = null;
   @state() private _evalError: { code?: string; message: string } | null = null;
   @state() private _evaluating = false;
+  @state() private _timelinesExpanded = loadTimelinesExpanded();
 
   private _evalKey = "";
   private _sortKeys = new Map<string, number>();
@@ -73,6 +86,7 @@ export class KlTimelineEditor extends LitElement {
   private _evalSeq = 0;
   private _clock?: number;
   private _evaluateSoon = debounce(() => void this._evaluate(), 250);
+  private _weekdayIssueKey = "";
 
   override connectedCallback() {
     super.connectedCallback();
@@ -115,6 +129,7 @@ export class KlTimelineEditor extends LitElement {
 
   protected override willUpdate(changed: PropertyValues<this>) {
     if (changed.has("location") && this.location) this._tick();
+    this._expandForWeekdayIssues();
   }
 
   protected override updated() {
@@ -150,6 +165,29 @@ export class KlTimelineEditor extends LitElement {
     } finally {
       if (seq === this._evalSeq) this._evaluating = false;
     }
+  }
+
+  // --- Timelines card ---------------------------------------------------------------
+
+  private _toggleTimelines() {
+    this._timelinesExpanded = !this._timelinesExpanded;
+    try {
+      localStorage.setItem(TIMELINES_EXPANDED_KEY, this._timelinesExpanded ? "1" : "0");
+    } catch {
+      // Storage unavailable (private mode, blocked): the state just isn't remembered.
+    }
+  }
+
+  /** Expand the Timelines card when a new weekday_gap/weekday_overlap issue concerns the selected Timeline. */
+  private _expandForWeekdayIssues() {
+    const id = this._timeline?.id;
+    const relevant = this.issues
+      .filter((i) => WEEKDAY_CODES.has(i.code) && (!i.timeline_id || i.timeline_id === id))
+      .map((i) => `${i.code}|${i.timeline_id ?? ""}|${i.message}`)
+      .join("\n");
+    const key = relevant ? `${id}\n${relevant}` : "";
+    if (key && key !== this._weekdayIssueKey) this._timelinesExpanded = true;
+    this._weekdayIssueKey = key;
   }
 
   // --- edits ----------------------------------------------------------------------------
@@ -274,6 +312,7 @@ export class KlTimelineEditor extends LitElement {
     if (sceneId) t.keyframes = [newClockKeyframe(sceneId, "07:00")];
     this._change((g) => (g.timelines[t.id] = t));
     this._select({ timelineId: t.id, keyframeId: null });
+    this._timelinesExpanded = true;
   }
 
   private _duplicateTimeline(timeline: Timeline) {
@@ -286,6 +325,7 @@ export class KlTimelineEditor extends LitElement {
     copy.keyframes = copy.keyframes.map((k) => ({ ...k, id: newId() }));
     this._change((g) => (g.timelines[copy.id] = copy));
     this._select({ timelineId: copy.id, keyframeId: null });
+    this._timelinesExpanded = true;
   }
 
   private async _deleteTimeline(timeline: Timeline) {
@@ -314,6 +354,7 @@ export class KlTimelineEditor extends LitElement {
       ? this.issues.filter((i) => i.timeline_id === timeline.id || (!i.timeline_id && !i.keyframe_ids?.length))
       : this.issues;
     const generalIssues = timelineIssues.filter((i) => !i.keyframe_ids?.length);
+    const expanded = this._timelinesExpanded;
 
     return html`
       <section class="card stack">
@@ -321,6 +362,18 @@ export class KlTimelineEditor extends LitElement {
           <h3>Timelines</h3>
           <span class="spacer"></span>
           <button class="btn" @click=${this._addTimeline}>${icon(mdiPlus, 18)} New Timeline</button>
+          ${timeline
+            ? html`<button
+                class="icon-btn tl-toggle"
+                aria-expanded=${expanded}
+                aria-controls="tl-details"
+                aria-label="Timeline name and days"
+                title=${expanded ? "Hide Timeline name and days" : "Show Timeline name and days"}
+                @click=${this._toggleTimelines}
+              >
+                ${icon(mdiChevronRight, 24)}
+              </button>`
+            : nothing}
         </div>
         <div class="tl-chips" role="listbox" aria-label="Timelines">
           ${timelines.map((t) => {
@@ -339,48 +392,54 @@ export class KlTimelineEditor extends LitElement {
 
         ${timeline
           ? html`
-              <div class="row tl-edit">
-                <label class="field grow">
-                  <span class="label">Timeline name</span>
-                  <input
-                    type="text"
-                    .value=${timeline.name}
-                    @input=${(e: Event) => this._changeTimeline((t) => (t.name = (e.target as HTMLInputElement).value))}
-                  />
-                </label>
-                <button class="icon-btn" title="Duplicate Timeline" aria-label="Duplicate Timeline" @click=${() => this._duplicateTimeline(timeline)}>
-                  ${icon(mdiCopy, 20)}
-                </button>
-                <button
-                  class="icon-btn"
-                  title="Delete Timeline"
-                  aria-label="Delete Timeline"
-                  ?disabled=${timelines.length <= 1}
-                  @click=${() => this._deleteTimeline(timeline)}
-                >
-                  ${icon(mdiDelete, 20)}
-                </button>
-              </div>
-              <div class="field">
-                <span class="label" id="wd-l">Days of the week</span>
-                <div class="weekdays" role="group" aria-labelledby="wd-l">
-                  ${WEEKDAYS_SHORT.map((label, d) => {
-                    const owner = covered.get(d);
-                    const mine = owner?.id === timeline.id;
-                    return html`<button
-                      class="wd ${mine ? "mine" : owner ? "other" : "none"}"
-                      aria-pressed=${mine}
-                      aria-label="${WEEKDAYS_LONG[d]}${owner && !mine ? ` (now ${owner.name})` : ""}"
-                      title=${owner && !mine ? `${WEEKDAYS_LONG[d]}: ${owner.name} — click to move here` : WEEKDAYS_LONG[d]}
-                      @click=${() => this._toggleWeekday(d)}
-                    >
-                      ${label}
-                    </button>`;
-                  })}
+              <div id="tl-details" class="tl-collapse ${expanded ? "open" : ""}" ?inert=${!expanded}>
+                <div class="tl-clip">
+                  <div class="tl-details stack">
+                    <div class="row tl-edit">
+                      <label class="field grow">
+                        <span class="label">Timeline name</span>
+                        <input
+                          type="text"
+                          .value=${timeline.name}
+                          @input=${(e: Event) => this._changeTimeline((t) => (t.name = (e.target as HTMLInputElement).value))}
+                        />
+                      </label>
+                      <button class="icon-btn" title="Duplicate Timeline" aria-label="Duplicate Timeline" @click=${() => this._duplicateTimeline(timeline)}>
+                        ${icon(mdiCopy, 20)}
+                      </button>
+                      <button
+                        class="icon-btn"
+                        title="Delete Timeline"
+                        aria-label="Delete Timeline"
+                        ?disabled=${timelines.length <= 1}
+                        @click=${() => this._deleteTimeline(timeline)}
+                      >
+                        ${icon(mdiDelete, 20)}
+                      </button>
+                    </div>
+                    <div class="field">
+                      <span class="label" id="wd-l">Days of the week</span>
+                      <div class="weekdays" role="group" aria-labelledby="wd-l">
+                        ${WEEKDAYS_SHORT.map((label, d) => {
+                          const owner = covered.get(d);
+                          const mine = owner?.id === timeline.id;
+                          return html`<button
+                            class="wd ${mine ? "mine" : owner ? "other" : "none"}"
+                            aria-pressed=${mine}
+                            aria-label="${WEEKDAYS_LONG[d]}${owner && !mine ? ` (now ${owner.name})` : ""}"
+                            title=${owner && !mine ? `${WEEKDAYS_LONG[d]}: ${owner.name} — click to move here` : WEEKDAYS_LONG[d]}
+                            @click=${() => this._toggleWeekday(d)}
+                          >
+                            ${label}
+                          </button>`;
+                        })}
+                      </div>
+                      ${uncovered.length
+                        ? html`<span class="small warn-text">Not covered by any Timeline: ${uncovered.map((d) => WEEKDAYS_LONG[d]).join(", ")}</span>`
+                        : html`<span class="small muted">Every day is covered by exactly one Timeline.</span>`}
+                    </div>
+                  </div>
                 </div>
-                ${uncovered.length
-                  ? html`<span class="small warn-text">Not covered by any Timeline: ${uncovered.map((d) => WEEKDAYS_LONG[d]).join(", ")}</span>`
-                  : html`<span class="small muted">Every day is covered by exactly one Timeline.</span>`}
               </div>
             `
           : html`<p class="muted">No Timelines yet.</p>`}
@@ -601,6 +660,48 @@ export class KlTimelineEditor extends LitElement {
       }
       .tl-days {
         color: var(--kl-text-2);
+      }
+      .tl-toggle .icon {
+        transform: rotate(90deg);
+        transition: transform 0.18s ease;
+      }
+      .tl-toggle[aria-expanded="true"] .icon {
+        transform: rotate(-90deg);
+      }
+      /* Collapses to zero height. The negative margins cancel the card's stack gap
+         and the padding that keeps focus rings inside the clip box. */
+      .tl-collapse {
+        display: grid;
+        grid-template-rows: 0fr;
+        margin: -12px -4px 0;
+        visibility: hidden;
+        transition:
+          grid-template-rows 0.18s ease,
+          margin 0.18s ease,
+          visibility 0s linear 0.18s;
+      }
+      .tl-collapse.open {
+        grid-template-rows: 1fr;
+        margin: -4px;
+        visibility: visible;
+        transition:
+          grid-template-rows 0.18s ease,
+          margin 0.18s ease,
+          visibility 0s;
+      }
+      .tl-clip {
+        min-height: 0;
+        overflow: hidden;
+      }
+      .tl-details {
+        padding: 4px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .tl-toggle .icon,
+        .tl-collapse,
+        .tl-collapse.open {
+          transition: none;
+        }
       }
       .tl-edit {
         flex-wrap: nowrap;
