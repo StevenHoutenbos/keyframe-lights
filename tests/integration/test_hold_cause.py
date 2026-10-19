@@ -30,7 +30,7 @@ async def start(hass: HomeAssistant, config_entry, hass_storage, policy: HoldPol
     return runtime
 
 
-async def settle(hass: HomeAssistant, freezer, seconds: float = 10) -> None:
+async def settle(hass: HomeAssistant, freezer, seconds: float = 15) -> None:
     freezer.tick(timedelta(seconds=seconds))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
@@ -60,7 +60,7 @@ async def test_device_change_record(hass, config_entry, lights, hass_storage, no
     record = cause(runtime)
     context_id = hass.states.get("light.a").context.id
     summary = (
-        "a changed outside Home Assistant (device or app) at 12:00:10 — expected 80 % · 4000 K, got 15 %"
+        "a changed outside Home Assistant (device or app) at 12:00:15 — expected 80 % · 4000 K, got 15 %"
     )
     assert record == {
         "entity_id": "light.a",
@@ -77,7 +77,7 @@ async def test_device_change_record(hass, config_entry, lights, hass_storage, no
         "in_flight": False,
         "summary": summary,
     }
-    assert record["at"].startswith("2026-10-19T12:00:10")  # local time, with its offset
+    assert record["at"].startswith("2026-10-19T12:00:15")  # local time, with its offset
     assert status(runtime)["manual_changes"] == [record]
     assert status(runtime)["held_light_causes"] == {}
     assert hass.states.get(GROUP_LIGHT).attributes["manual_hold_cause"] == summary
@@ -100,7 +100,7 @@ async def test_user_change(hass, config_entry, lights, hass_storage, noon, hass_
     assert record["source_name"] == hass_admin_user.name
     assert record["service"] == "light.turn_on"
     assert record["source_entity_id"] is None
-    assert f"changed by {hass_admin_user.name} via light.turn_on at 12:00:10" in record["summary"]
+    assert f"changed by {hass_admin_user.name} via light.turn_on at 12:00:15" in record["summary"]
 
 
 async def test_user_via_parent_context(
@@ -160,7 +160,7 @@ async def test_automation_change(hass, config_entry, lights, hass_storage, noon)
     assert record["source_entity_id"] == "automation.hue_dimmer_remote"
     assert record["service"] == "light.turn_on"
     assert record["summary"] == (
-        "a changed by automation 'Hue Dimmer Remote' at 12:00:10 — expected 80 % · 4000 K, got 15 %"
+        "a changed by automation 'Hue Dimmer Remote' at 12:00:15 — expected 80 % · 4000 K, got 15 %"
     )
 
 
@@ -209,7 +209,7 @@ async def test_service_change(hass, config_entry, lights, hass_storage, noon) ->
     assert record["source"] == "service"
     assert record["source_name"] == "light.turn_on"
     assert record["service"] == "light.turn_on"
-    assert "changed by a light.turn_on service call at 12:00:10" in record["summary"]
+    assert "changed by a light.turn_on service call at 12:00:15" in record["summary"]
 
 
 async def test_own_commands_are_not_remembered(hass, config_entry, lights, hass_storage, noon) -> None:
@@ -269,7 +269,12 @@ async def test_enforce_records_but_never_holds(hass, config_entry, lights, hass_
 
 async def test_in_flight_change(hass, config_entry, lights, hass_storage, noon) -> None:
     runtime = await start(hass, config_entry, hass_storage)
-    lights["light.a"].external(brightness=255)  # right after our command, still in flight
+    await settle(hass, noon)
+    await hass.services.async_call(
+        "light", "turn_on", {"entity_id": GROUP_LIGHT, "brightness_pct": 50}, blocking=True
+    )
+    await hass.async_block_till_done()
+    lights["light.a"].external(on=False)  # right after our command, still in flight
     await hass.async_block_till_done()
     assert cause(runtime)["in_flight"] is True
 

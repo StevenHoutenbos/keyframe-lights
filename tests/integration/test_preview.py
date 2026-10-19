@@ -65,7 +65,7 @@ async def call(client, msg_type: str, **payload: Any) -> dict[str, Any]:
     return await client.receive_json()
 
 
-async def settle(hass: HomeAssistant, freezer, seconds: float = 10) -> None:
+async def settle(hass: HomeAssistant, freezer, seconds: float = 15) -> None:
     freezer.tick(timedelta(seconds=seconds))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
