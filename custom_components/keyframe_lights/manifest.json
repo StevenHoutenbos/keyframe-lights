@@ -1,0 +1,14 @@
+{
+  "domain": "keyframe_lights",
+  "name": "Keyframe Lights",
+  "codeowners": ["@StevenHoutenbos"],
+  "config_flow": true,
+  "dependencies": ["http", "frontend", "panel_custom", "repairs"],
+  "documentation": "https://github.com/StevenHoutenbos/keyframe-lights",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/StevenHoutenbos/keyframe-lights/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}
