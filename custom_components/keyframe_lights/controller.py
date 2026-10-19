@@ -15,6 +15,10 @@ sent its current target at once: while we were not driving, the lights may have 
 changed, so what we last sent says nothing about where they are now (issue #28).
 While a Preview runs (preview.py) the controller sends nothing and ignores its
 lights' state reports.
+
+A member light switched on from outside (its app, a Hue group, an automation) counts
+as switching the Group Light on when the group is off, and is sent its target at once
+when the group is on and the Timeline has it on; it is not a Manual Change (#42).
 """
 
 from __future__ import annotations
@@ -27,7 +31,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.const import ATTR_ENTITY_ID, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import ATTR_ENTITY_ID, STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import (
     CALLBACK_TYPE,
     Context,
@@ -779,6 +783,12 @@ class GroupController:
             return
         if self.is_own_context(event.context) or self.previewing:
             return
+        # Switched on from outside: as if the Group Light was switched on (#42). Not while
+        # our own command to the light is in flight: a late report (e.g. right after our
+        # turn_off) must never switch the group back on.
+        switched_on = old.state == STATE_OFF and new.state == STATE_ON and not self._in_flight(eid)
+        if switched_on and not self.paused and self._async_member_switched_on(new, event.context):
+            return
         if not self.is_on or self.paused or self.held_group or eid in self.held_lights:
             return  # the Timeline is not driving this light right now
         last = self._last_sent.get(eid)
@@ -792,6 +802,48 @@ class GroupController:
         self._cancel_pending(eid)
         cancel = async_call_later(self.hass, CONFIRM_S, callback(lambda _now: self._async_confirm(eid)))
         self._pending[eid] = (cancel, event, last)
+
+    @callback
+    def _async_member_switched_on(self, new: State, context: Context) -> bool:
+        """A member light was switched on from outside the Group Light (its app, a Hue
+        group, a switch paired to it, an automation targeting the bulb) (#42). Like
+        switching the Group Light on, it puts the lights at their Timeline values at
+        once. True when handled; False leaves it to Manual Change detection."""
+        eid = new.entity_id
+        now = dt_util.now()
+        if not self.is_on:
+            # The whole group switches on, as if by the Group Light. is_on flips before
+            # returning, so the other members of a Hue group switching on together find
+            # the group on and their take-control command in flight: one take-control.
+            self.is_on = True
+            self.dimmer = DimmerState()
+            self._release_holds()
+            self._evaluate(now)
+            self._track(self._async_take_control(now, None))
+            self._track(self._async_log_switched_on(new, context))
+            self._notify()
+            return True
+        if self.held_group or eid in self.held_lights:
+            return False  # on Manual Hold: the Timeline leaves it alone
+        self._evaluate(now)
+        result = self._targets(now)
+        target = result[0].lights.get(eid) if result is not None else None
+        if target is None or not target.on:
+            return False  # off on the Timeline: a Manual Change (Hold Policy)
+        _LOGGER.debug("%s: %s switched on, sending its target", self.group.id, eid)
+        self._forget_light(eid)
+        self._track(self._async_apply_now(now, None, [eid]))
+        return True
+
+    async def _async_log_switched_on(self, new: State, context: Context) -> None:
+        source = self._runtime.origins.resolve(context)
+        who = manual_change.describe_source(source, await self._async_source_name(source))
+        _LOGGER.info("Keyframe Lights: %s switched on: %s switched on %s", self.group.name, new.name, who)
+
+    async def _async_source_name(self, source: manual_change.Source) -> str | None:
+        if source.source == manual_change.SOURCE_USER:
+            return await manual_change.async_user_name(self.hass, source.user_id)
+        return source.source_name
 
     def _deviates(self, eid: str, last: LightSetting, observed: LightSetting) -> bool:
         if self._in_flight(eid):
@@ -854,9 +906,7 @@ class GroupController:
         group or the light on Manual Hold. Runs eagerly: done before the caller returns
         unless the user lookup has to wait."""
         source = self._runtime.origins.resolve(context)
-        source_name = source.source_name
-        if source.source == manual_change.SOURCE_USER:
-            source_name = await manual_change.async_user_name(self.hass, source.user_id)
+        source_name = await self._async_source_name(source)
         eid = new.entity_id
         record = manual_change.manual_change_record(
             entity_id=eid,
