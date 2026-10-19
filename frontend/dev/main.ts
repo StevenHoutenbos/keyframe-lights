@@ -31,6 +31,18 @@ panel.addEventListener("hass-toggle-menu", () => {
   setTimeout(() => (flash.hidden = true), 1200);
 });
 
+// Home Assistant opens its more-info dialog; the mock just shows which entity.
+panel.addEventListener("hass-more-info", (ev) => {
+  const entityId = (ev as CustomEvent<{ entityId: string }>).detail?.entityId;
+  console.info("[mock] hass-more-info", entityId);
+  flash.textContent = `hass-more-info: ${entityId}`;
+  flash.hidden = false;
+  setTimeout(() => {
+    flash.hidden = true;
+    flash.textContent = "hass-toggle-menu";
+  }, 1800);
+});
+
 document.getElementById("root")!.append(panel);
 
 // Handy in the console: window.mock.emitStatus(), window.mock.config

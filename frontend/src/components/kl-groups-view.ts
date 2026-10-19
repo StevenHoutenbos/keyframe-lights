@@ -2,8 +2,9 @@ import { LitElement, css, html, nothing } from "lit";
 import { property } from "lit/decorators.js";
 
 import { icon, mdiChevronRight, mdiDelete, mdiPlus } from "../icons";
+import { formatAt, requestRelease, sourceIcon, sourceShort } from "../manual-change";
 import { sharedStyles } from "../styles";
-import type { Config, GroupStatus, LightGroup, LightInfo, StatusMap } from "../types";
+import type { Config, GroupStatus, LightGroup, LightInfo, ManualChangeRecord, StatusMap } from "../types";
 import { define, findKeyframe, fire, keyframeAnchorLabel, sceneName } from "../util";
 
 /** The Light Groups list with live status. */
@@ -11,6 +12,7 @@ export class KlGroupsView extends LitElement {
   @property({ attribute: false }) config?: Config;
   @property({ attribute: false }) lights: LightInfo[] = [];
   @property({ attribute: false }) status: StatusMap = {};
+  @property({ attribute: false }) timeZone?: string;
 
   protected override render() {
     const groups = Object.values(this.config?.groups ?? {});
@@ -85,6 +87,7 @@ export class KlGroupsView extends LitElement {
             ${names.length ? names.join(", ") : "No lights yet"}
           </div>
         </button>
+        ${this._renderHoldCause(group, status)}
         <div class="row foot">
           <span class="muted small">${Object.keys(group.scenes).length} Scenes · ${Object.keys(group.timelines).length} Timelines</span>
           <span class="spacer"></span>
@@ -94,6 +97,39 @@ export class KlGroupsView extends LitElement {
         </div>
       </li>
     `;
+  }
+
+  /** One line under the status: what put the group (or its lights) on Manual Hold, plus Release. */
+  private _renderHoldCause(group: LightGroup, status: GroupStatus | undefined) {
+    const hold = status?.manual_hold;
+    if (!hold || (!hold.group && !hold.lights?.length)) return nothing;
+    let rec: ManualChangeRecord | null | undefined;
+    let more = 0;
+    if (hold.group) {
+      rec = status?.hold_cause;
+    } else {
+      const causes = Object.values(status?.held_light_causes ?? {}).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+      rec = causes[0];
+      more = hold.lights.length - 1;
+    }
+    const text = rec ? `${sourceShort(rec)} · ${rec.light_name || rec.entity_id}` : "Caused by a Manual Change";
+    const at = rec ? formatAt(rec.at, this.timeZone) : "";
+    return html`<div class="row hold">
+      ${rec ? sourceIcon(rec.source, 16) : nothing}
+      <span class="cause small" title=${rec?.summary ?? text}>${text}</span>
+      ${at || more > 0
+        ? html`<span class="at small">${at ? ` · ${at}` : ""}${more > 0 ? html`<span class="muted"> +${more} more</span>` : nothing}</span>`
+        : nothing}
+      <span class="spacer"></span>
+      <button
+        class="btn small-btn"
+        @click=${() => requestRelease(this, { groupId: group.id })}
+        title="End the Manual Hold: the Timeline drives every light again"
+        aria-label="Release Manual Hold of ${group.name}"
+      >
+        Release
+      </button>
+    </div>`;
   }
 
   static override styles = [
@@ -156,6 +192,34 @@ export class KlGroupsView extends LitElement {
         display: -webkit-box;
         -webkit-line-clamp: 2;
         -webkit-box-orient: vertical;
+      }
+      .hold {
+        flex-wrap: nowrap;
+        gap: 6px;
+        margin: 0 12px 8px 16px;
+        padding: 4px 4px 4px 10px;
+        border-radius: 8px;
+        background: color-mix(in srgb, var(--kl-warning) 10%, transparent);
+      }
+      .hold > .icon {
+        color: var(--kl-text-2);
+      }
+      .cause {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+      }
+      .at {
+        white-space: pre;
+        flex: none;
+        margin-left: -6px;
+      }
+      .small-btn {
+        min-height: 28px;
+        padding: 0 10px;
+        font-size: 13px;
+        flex: none;
       }
       .foot {
         padding: 0 8px 8px 16px;
