@@ -61,6 +61,7 @@ class FakeRuntime:
         self.issues: list[ValidationIssue] = []
         self.saved: list[LightGroup] = []
         self.deleted: list[str] = []
+        self.released: list[tuple[str, str | None]] = []
         self.validated: list[LightGroup] = []
         self.listeners: list[Callable[[], None]] = []
         self.status_value: dict[str, dict[str, Any]] = {"living": {"is_on": True, "paused": False}}
@@ -89,6 +90,9 @@ class FakeRuntime:
 
     async def async_delete_group(self, group_id: str) -> None:
         self.deleted.append(group_id)
+
+    async def async_release_hold(self, group_id: str, entity_id: str | None = None) -> None:
+        self.released.append((group_id, entity_id))
 
     def status(self) -> dict[str, dict[str, Any]]:
         return self.status_value
@@ -316,6 +320,26 @@ async def test_delete_unknown_group(client, runtime: FakeRuntime) -> None:
     msg = await _call(client, "keyframe_lights/group/delete", group_id="nope")
     assert msg["error"]["code"] == "not_found"
     assert runtime.deleted == []
+
+
+# --- hold/release -------------------------------------------------------------
+
+
+async def test_hold_release(client, runtime: FakeRuntime) -> None:
+    msg = await _call(client, "keyframe_lights/hold/release", group_id="living")
+    assert msg["success"]
+    assert msg["result"] == {}
+    msg = await _call(client, "keyframe_lights/hold/release", group_id="living", entity_id="light.spot")
+    assert msg["success"]
+    assert runtime.released == [("living", None), ("living", "light.spot")]
+
+
+async def test_hold_release_not_found(client, runtime: FakeRuntime) -> None:
+    msg = await _call(client, "keyframe_lights/hold/release", group_id="nope")
+    assert msg["error"]["code"] == "not_found"
+    msg = await _call(client, "keyframe_lights/hold/release", group_id="living", entity_id="light.other")
+    assert msg["error"]["code"] == "not_found"
+    assert runtime.released == []
 
 
 # --- evaluate ---------------------------------------------------------------
@@ -549,6 +573,7 @@ async def test_status_unsubscribed_on_close(hass: HomeAssistant, client, runtime
         },
         {"type": "keyframe_lights/capture", "entity_ids": []},
         {"type": "keyframe_lights/status/subscribe"},
+        {"type": "keyframe_lights/hold/release", "group_id": "living"},
     ],
 )
 async def test_commands_require_admin(
@@ -558,10 +583,12 @@ async def test_commands_require_admin(
     await client.send_json_auto_id(payload)
     msg = await client.receive_json()
     assert msg["error"]["code"] == "unauthorized"
-    assert runtime.saved == runtime.deleted == runtime.listeners == []
+    assert runtime.saved == runtime.deleted == runtime.listeners == runtime.released == []
 
 
 async def test_not_loaded(hass: HomeAssistant, client) -> None:
     hass.data.pop(DOMAIN)
     msg = await _call(client, "keyframe_lights/config")
+    assert msg["error"]["code"] == "not_loaded"
+    msg = await _call(client, "keyframe_lights/hold/release", group_id="living")
     assert msg["error"]["code"] == "not_loaded"

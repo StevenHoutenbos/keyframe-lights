@@ -250,6 +250,6 @@ async def test_returning_light_releases_its_own_hold(hass, config_entry, lights,
 async def test_our_commands_carry_our_context(hass, config_entry, lights, hass_storage, noon) -> None:
     runtime = await start(hass, config_entry, hass_storage, HoldPolicy.HOLD_GROUP)
     _service, _data, context = lights["light.a"].calls[-1]
-    assert runtime.controllers["living"]._is_ours(context)
+    assert runtime.controllers["living"].is_own_context(context)
     # The Group Light's own service call is the parent, for logbook attribution.
     assert context.parent_id is not None

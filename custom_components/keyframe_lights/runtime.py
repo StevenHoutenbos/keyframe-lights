@@ -21,7 +21,7 @@ from homeassistant.components.light import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_CORE_CONFIG_UPDATE
-from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, Context, Event, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -40,6 +40,7 @@ from .controller import GroupController
 from .engine import scene as scene_engine
 from .engine import timeline
 from .engine.model import Capabilities, Config, LightGroup, Location, ValidationIssue
+from .manual_change import ContextOrigins
 from .preview import PreviewManager
 
 _LOGGER = logging.getLogger(__name__)
@@ -58,6 +59,9 @@ class KeyframeLightsRuntime:
         self._config = Config()
         self.controllers: dict[str, GroupController] = {}
         self.preview = PreviewManager(hass, self)
+        # Where Manual Changes come from (automation, script, user, ...).
+        self.origins = ContextOrigins(hass)
+        self.origins.is_own_context = self.is_own_context
         self._status_listeners: list[Callable[[], None]] = []
         self._unsubs: list[CALLBACK_TYPE] = []
         self._started = False
@@ -72,6 +76,7 @@ class KeyframeLightsRuntime:
 
     async def async_start(self) -> None:
         self._started = True
+        self.origins.async_start()
         for controller in self.controllers.values():
             controller.async_start()
         self._unsubs.append(self.hass.bus.async_listen(EVENT_CORE_CONFIG_UPDATE, self._async_core_config_updated))
@@ -83,6 +88,7 @@ class KeyframeLightsRuntime:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
+        self.origins.async_stop()
         await self.preview.async_stop_all()
         for controller in self.controllers.values():
             controller.async_stop()
@@ -183,8 +189,19 @@ class KeyframeLightsRuntime:
     def status(self) -> dict[str, dict[str, Any]]:
         """group_id -> {is_on, paused, dimmer_position, displayed_brightness,
         manual_hold: {group: bool, lights: [entity_id]}, active_timeline_id,
-        previous_keyframe_id, next_keyframe_id, previewing}."""
+        previous_keyframe_id, next_keyframe_id, previewing,
+        hold_cause: ManualChangeRecord | None, held_light_causes: {entity_id: ManualChangeRecord},
+        manual_changes: [ManualChangeRecord] (last 10, newest first)}."""
         return {group_id: controller.status() for group_id, controller in self.controllers.items()}
+
+    async def async_release_hold(self, group_id: str, entity_id: str | None = None) -> None:
+        """End a Light Group's Manual Hold, or only that light's; the Timeline takes control.
+        Raises KeyError for an unknown group."""
+        await self.controllers[group_id].async_release_hold(entity_id)
+
+    def is_own_context(self, context: Context | None) -> bool:
+        """True for Contexts of commands Keyframe Lights itself sent (or a Preview's)."""
+        return any(controller.is_own_context(context) for controller in self.controllers.values())
 
     def async_subscribe_status(self, listener: Callable[[], None]) -> CALLBACK_TYPE:
         """Call listener whenever status() may have changed. Returns unsubscribe."""

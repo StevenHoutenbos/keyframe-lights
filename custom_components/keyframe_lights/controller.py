@@ -5,6 +5,8 @@ and runs the update loop described in docs/plan.md ▸ Runtime behaviour. All ma
 comes from the engine; this module only decides *when* to evaluate and send.
 
 Manual Change detection is described in docs/adr/0002-manual-change-detection.md.
+Every Manual Change is recorded with its source (manual_change.py): the last few are
+kept, and the one that put the group (or a light) on Manual Hold is its hold cause.
 
 Whenever the Timeline (re)takes control of the lights (Group Light on or adjusted,
 resume from Timeline Pause, Reset Dimmer, Auto On, end of a Preview, a light back
@@ -42,6 +44,7 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
+from . import manual_change
 from .engine import dimmer as dimmer_engine
 from .engine import evaluate, throttle
 from .engine import scene as scene_engine
@@ -112,6 +115,11 @@ class RestoreData:
     held_lights: list[str] = field(default_factory=list)
     last_auto_on: str | None = None
     last_arrival: str | None = None
+    # ManualChangeRecords (manual_change.py): what put the group / each light on hold,
+    # and the most recent Manual Changes, newest first.
+    hold_cause: dict[str, Any] | None = None
+    held_light_causes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    manual_changes: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -121,6 +129,9 @@ class RestoreData:
             "held_lights": list(self.held_lights),
             "last_auto_on": self.last_auto_on,
             "last_arrival": self.last_arrival,
+            "hold_cause": self.hold_cause,
+            "held_light_causes": dict(self.held_light_causes),
+            "manual_changes": list(self.manual_changes),
         }
 
     @classmethod
@@ -132,6 +143,15 @@ class RestoreData:
             held_lights=list(data.get("held_lights", [])),
             last_auto_on=data.get("last_auto_on"),
             last_arrival=data.get("last_arrival"),
+            hold_cause=data.get("hold_cause") if isinstance(data.get("hold_cause"), dict) else None,
+            held_light_causes={
+                eid: record
+                for eid, record in (data.get("held_light_causes") or {}).items()
+                if isinstance(record, dict)
+            },
+            manual_changes=[r for r in data.get("manual_changes") or [] if isinstance(r, dict)][
+                : manual_change.MAX_MANUAL_CHANGES
+            ],
         )
 
 
@@ -156,6 +176,9 @@ class GroupController:
         self.dimmer = DimmerState()
         self.held_group = False
         self.held_lights: set[str] = set()
+        self.hold_cause: dict[str, Any] | None = None  # ManualChangeRecord behind held_group
+        self.held_light_causes: dict[str, dict[str, Any]] = {}  # ... behind held_lights
+        self.manual_changes: list[dict[str, Any]] = []  # newest first
         self.frame: Frame | None = None
         self.override_timeline_id: str | None = None  # v1.2 Active Timeline select
         self.override_day = None
@@ -193,6 +216,11 @@ class GroupController:
             self.dimmer = DimmerState(position=data.dimmer_position)
             self.held_group = data.held_group
             self.held_lights = set(data.held_lights) & set(self.group.lights)
+            self.hold_cause = data.hold_cause if self.held_group else None
+            self.held_light_causes = {
+                eid: record for eid, record in data.held_light_causes.items() if eid in self.held_lights
+            }
+            self.manual_changes = list(data.manual_changes)
             self._last_auto_on = data.last_auto_on
             self._last_arrival = data.last_arrival
         if paused is not None:
@@ -206,6 +234,9 @@ class GroupController:
             held_lights=sorted(self.held_lights),
             last_auto_on=self._last_auto_on,
             last_arrival=self._last_arrival,
+            hold_cause=self.hold_cause,
+            held_light_causes=dict(self.held_light_causes),
+            manual_changes=list(self.manual_changes),
         )
 
     @callback
@@ -238,7 +269,7 @@ class GroupController:
         self.group = group
         for eid in removed:
             self._forget_light(eid)
-            self.held_lights.discard(eid)
+            self._release_light(eid)
         if self._started:
             self._subscribe()
             self._async_tick()
@@ -310,7 +341,21 @@ class GroupController:
             "previous_keyframe_id": self.previous_keyframe_id,
             "next_keyframe_id": self.next_keyframe_id,
             "previewing": self.previewing,
+            "hold_cause": self.hold_cause,
+            "held_light_causes": dict(self.held_light_causes),
+            "manual_changes": list(self.manual_changes),
         }
+
+    @property
+    def manual_hold_cause(self) -> str | None:
+        """Summary of what caused the Manual Hold: the group's, else the most recently
+        held light's."""
+        if self.hold_cause is not None:
+            return self.hold_cause.get("summary")
+        if self.held_light_causes:
+            latest = max(self.held_light_causes.values(), key=lambda record: record.get("at") or "")
+            return latest.get("summary")
+        return None
 
     @property
     def previewing(self) -> bool:
@@ -384,6 +429,26 @@ class GroupController:
         await self._async_take_control(now, None)
         self._notify()
         return driven
+
+    async def async_release_hold(self, entity_id: str | None = None) -> None:
+        """End the group's Manual Hold (or only that light's): the Timeline takes control
+        of the released lights right away when it is driving the group."""
+        if entity_id is None:
+            self._release_holds()
+        else:
+            self._release_light(entity_id)
+        self._notify()
+        if not self._started or not self.is_on or self.paused or self.previewing or self.held_group:
+            return
+        now = dt_util.now()
+        if self._evaluate(now) is None:
+            return
+        if entity_id is None:
+            await self._async_take_control(now, None)
+        else:
+            self._forget_light(entity_id)
+            await self._async_apply_now(now, None, [entity_id])
+        self._notify()
 
     @callback
     def async_claim_context(self, context: Context) -> None:
@@ -587,7 +652,7 @@ class GroupController:
         while len(self._contexts) > MAX_CONTEXTS:
             self._contexts.popitem(last=False)
 
-    def _is_ours(self, context: Context | None) -> bool:
+    def is_own_context(self, context: Context | None) -> bool:
         if context is None:
             return False
         return context.id in self._contexts or (
@@ -683,6 +748,12 @@ class GroupController:
     def _release_holds(self) -> None:
         self.held_group = False
         self.held_lights.clear()
+        self.hold_cause = None
+        self.held_light_causes.clear()
+
+    def _release_light(self, eid: str) -> None:
+        self.held_lights.discard(eid)
+        self.held_light_causes.pop(eid, None)
 
     @callback
     def _async_member_changed(self, event: Event[EventStateChangedData]) -> None:
@@ -698,15 +769,19 @@ class GroupController:
         if old is None or old.state in _NOT_THERE:
             self._async_light_returned(eid)
             return
-        if self._is_ours(event.context) or self.previewing:
+        if self.is_own_context(event.context) or self.previewing:
             return
         if not self.is_on or self.paused or self.held_group or eid in self.held_lights:
             return  # the Timeline is not driving this light right now
         last = self._last_sent.get(eid)
         if last is None:
             return
-        if self._deviates(eid, last, self._observed(new)):
+        observed = self._observed(new)
+        if self._deviates(eid, last, observed):
+            until = self._in_flight_until.get(eid)
+            in_flight = until is not None and dt_util.utcnow() < until
             self._async_manual_change(eid)
+            self._track(self._async_record_manual_change(new, event.context, last, observed, in_flight))
 
     def _deviates(self, eid: str, last: LightSetting, observed: LightSetting) -> bool:
         until = self._in_flight_until.get(eid)
@@ -740,11 +815,43 @@ class GroupController:
             self.held_group = True
         self._notify()
 
+    async def _async_record_manual_change(
+        self, new: State, context: Context, last: LightSetting, observed: LightSetting, in_flight: bool
+    ) -> None:
+        """Record (and log) a Manual Change; it becomes the hold cause when it put the
+        group or the light on Manual Hold. Runs eagerly: done before the caller returns
+        unless the user lookup has to wait."""
+        source = self._runtime.origins.resolve(context)
+        source_name = source.source_name
+        if source.source == manual_change.SOURCE_USER:
+            source_name = await manual_change.async_user_name(self.hass, source.user_id)
+        eid = new.entity_id
+        record = manual_change.manual_change_record(
+            entity_id=eid,
+            light_name=new.name,
+            at=new.last_updated,
+            policy=str(self.group.hold_policy),
+            source=source,
+            source_name=source_name,
+            context_id=context.id,
+            expected=_as_reported(last),
+            observed=observed,
+            in_flight=in_flight,
+        )
+        _LOGGER.info("Keyframe Lights: Manual Change on %s: %s", self.group.name, record["summary"])
+        self.manual_changes = [record, *self.manual_changes][: manual_change.MAX_MANUAL_CHANGES]
+        if self.group.hold_policy == HoldPolicy.HOLD_GROUP:
+            if self.held_group and self.hold_cause is None:
+                self.hold_cause = record
+        elif self.group.hold_policy == HoldPolicy.HOLD_LIGHT and eid in self.held_lights:
+            self.held_light_causes.setdefault(eid, record)
+        self._notify()
+
     @callback
     def _async_light_returned(self, eid: str) -> None:
         """A light came back from unavailable: it rejoins the Timeline without Manual Hold."""
         self._forget_light(eid)
-        self.held_lights.discard(eid)
+        self._release_light(eid)
         if self.is_on and not self.paused and not self.held_group and not self.previewing:
             now = dt_util.now()
             if self._evaluate(now) is not None:
