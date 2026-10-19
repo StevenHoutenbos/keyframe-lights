@@ -38,6 +38,7 @@ from homeassistant.core import (
     callback,
 )
 from homeassistant.helpers.event import (
+    async_call_later,
     async_track_point_in_utc_time,
     async_track_state_change_event,
     async_track_time_interval,
@@ -70,11 +71,12 @@ STAGGER_WINDOW_S = 1.0
 # a light rejoining after being unavailable) unless a Fade dictates its own.
 IMMEDIATE_TRANSITION_S = 1.0
 # After a command's transition should have finished, how long to keep treating
-# intermediate state reports as the light still catching up.
-SETTLE_GRACE_S = 5.0
-# During a transition, a reported brightness this far (percentage points) outside
-# the from/to envelope is a Manual Change.
-IN_FLIGHT_BRIGHTNESS_TOLERANCE = 3.0
+# intermediate state reports as the light still catching up. Hue bridges report
+# intermediate and late states for several seconds.
+SETTLE_GRACE_S = 10.0
+# A deviating state report only becomes a Manual Change when the light still deviates
+# this long afterwards; passing intermediate or late reports don't.
+CONFIRM_S = 3.0
 # How many of our own Context ids to remember.
 MAX_CONTEXTS = 512
 
@@ -191,6 +193,8 @@ class GroupController:
         self._flight_from: dict[str, LightSetting] = {}
         self._in_flight_until: dict[str, datetime] = {}
         self._contexts: OrderedDict[str, None] = OrderedDict()
+        # Deviating reports waiting for confirmation: entity_id -> (cancel, event, last_sent)
+        self._pending: dict[str, tuple[CALLBACK_TYPE, Event[EventStateChangedData], LightSetting]] = {}
 
         self._restored = False
         self._started = False
@@ -261,6 +265,8 @@ class GroupController:
             task.cancel()
         self._tasks.clear()
         self._stagger_task = None
+        for eid in list(self._pending):
+            self._cancel_pending(eid)
 
     @callback
     def async_update_group(self, group: LightGroup) -> None:
@@ -640,6 +646,7 @@ class GroupController:
             self._observed(state) if state is not None else self._last_sent.get(eid, target)
         )
         self._last_sent[eid] = target
+        self._cancel_pending(eid)  # our new command supersedes any report awaiting confirmation
         return _Command(eid, service, data)
 
     def _new_context(self, parent: Context | None = None) -> Context:
@@ -737,6 +744,7 @@ class GroupController:
         return scene_engine.capture_light_setting(state.state, dict(state.attributes))
 
     def _forget_light(self, eid: str) -> None:
+        self._cancel_pending(eid)
         self._last_sent.pop(eid, None)
         self._flight_from.pop(eid, None)
         self._in_flight_until.pop(eid, None)
@@ -776,30 +784,54 @@ class GroupController:
         last = self._last_sent.get(eid)
         if last is None:
             return
-        observed = self._observed(new)
-        if self._deviates(eid, last, observed):
-            until = self._in_flight_until.get(eid)
-            in_flight = until is not None and dt_util.utcnow() < until
-            self._async_manual_change(eid)
-            self._track(self._async_record_manual_change(new, event.context, last, observed, in_flight))
+        if not self._deviates(eid, last, self._observed(new)):
+            return
+        # Bulbs (notably Hue) report intermediate and late states: only a deviation that
+        # is still there CONFIRM_S later is a Manual Change (ADR 0002). A newer
+        # deviating report restarts the wait and becomes the one recorded.
+        self._cancel_pending(eid)
+        cancel = async_call_later(self.hass, CONFIRM_S, callback(lambda _now: self._async_confirm(eid)))
+        self._pending[eid] = (cancel, event, last)
 
     def _deviates(self, eid: str, last: LightSetting, observed: LightSetting) -> bool:
+        if self._in_flight(eid):
+            # Still transitioning: intermediate brightness and colour reports are
+            # expected; only an on/off that contradicts where it came from and where we
+            # sent it counts.
+            start = self._flight_from.get(eid, last)
+            return bool(observed.on) not in {bool(start.on), bool(last.on)}
+        return throttle.is_visible_change(_as_reported(last), observed)
+
+    def _in_flight(self, eid: str) -> bool:
         until = self._in_flight_until.get(eid)
-        if until is None or dt_util.utcnow() >= until:
-            return throttle.is_visible_change(_as_reported(last), observed)
-        # Still transitioning: intermediate reports between where the light came
-        # from and where we sent it are expected. Only a contradicting on/off or a
-        # brightness outside that envelope counts; colour is ignored meanwhile.
-        start = self._flight_from.get(eid, last)
-        if bool(observed.on) not in {bool(start.on), bool(last.on)}:
-            return True
-        if not observed.on:
-            return False
-        ends = [(s.brightness or 0.0) if s.on else 0.0 for s in (start, last)]
-        brightness = observed.brightness if observed.brightness is not None else 100.0
-        return not (
-            min(ends) - IN_FLIGHT_BRIGHTNESS_TOLERANCE <= brightness <= max(ends) + IN_FLIGHT_BRIGHTNESS_TOLERANCE
-        )
+        return until is not None and dt_util.utcnow() < until
+
+    def _cancel_pending(self, eid: str) -> None:
+        if (pending := self._pending.pop(eid, None)) is not None:
+            pending[0]()
+
+    @callback
+    def _async_confirm(self, eid: str) -> None:
+        """CONFIRM_S after a deviating report: a Manual Change only when the Timeline is
+        still driving the light, nothing new was sent, and its current state still
+        deviates from what we sent."""
+        pending = self._pending.pop(eid, None)
+        if pending is None or not self._started:
+            return
+        _cancel, event, last = pending
+        if self.previewing or not self.is_on or self.paused or self.held_group or eid in self.held_lights:
+            return
+        if self._last_sent.get(eid) is not last:
+            return  # we sent something new since
+        state = self.hass.states.get(eid)
+        if state is None or state.state in _NOT_THERE:
+            return
+        observed = self._observed(state)
+        if not self._deviates(eid, last, observed):
+            return
+        in_flight = self._in_flight(eid)
+        self._async_manual_change(eid)
+        self._track(self._async_record_manual_change(event.data["new_state"], event.context, last, observed, in_flight))
 
     @callback
     def _async_manual_change(self, eid: str) -> None:

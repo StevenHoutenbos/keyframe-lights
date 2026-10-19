@@ -9,6 +9,7 @@ from homeassistant.core import HomeAssistant
 from keyframe_helpers import GROUP_LIGHT, brightness_pct, make_group, setup_integration, stored
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
+from custom_components.keyframe_lights import controller as controller_module
 from custom_components.keyframe_lights.const import STORAGE_KEY
 from custom_components.keyframe_lights.engine.model import HoldPolicy
 
@@ -24,7 +25,7 @@ async def start(hass, config_entry, hass_storage, policy: HoldPolicy):
     return runtime
 
 
-async def settle(hass: HomeAssistant, freezer, seconds: float = 10) -> None:
+async def settle(hass: HomeAssistant, freezer, seconds: float = 15) -> None:
     """Let the in-flight window of the last command pass."""
     freezer.tick(timedelta(seconds=seconds))
     async_fire_time_changed(hass)
@@ -119,10 +120,54 @@ async def test_intermediate_reports_during_a_transition(hass, config_entry, ligh
     lights["light.a"].external(brightness=round(65 * 2.55))
     await hass.async_block_till_done()
     assert hold(runtime)["group"] is False
-    # Going far outside what we asked for is a Manual Change even mid-transition.
+    # Hue reports intermediate and late values, so mid-transition brightness never
+    # counts; switching it off against what we sent does.
     lights["light.a"].external(brightness=255)
     await hass.async_block_till_done()
+    assert hold(runtime)["group"] is False
+    lights["light.a"].external(on=False)
+    await hass.async_block_till_done()
     assert hold(runtime)["group"] is True
+
+
+@pytest.mark.real_confirm
+async def test_passing_report_is_not_a_manual_change(hass, config_entry, lights, hass_storage, noon) -> None:
+    """A deviating report that is gone again within CONFIRM_S (a late or intermediate
+    report from a bridge) is not a Manual Change."""
+    runtime = await start(hass, config_entry, hass_storage, HoldPolicy.HOLD_GROUP)
+    await settle(hass, noon)
+    lights["light.a"].external(brightness=round(73 * 2.55))
+    await hass.async_block_till_done()
+    lights["light.a"].external(brightness=round(80 * 2.55))  # back where we sent it
+    await hass.async_block_till_done()
+    await settle(hass, noon, controller_module.CONFIRM_S + 1)
+    assert hold(runtime)["group"] is False
+
+
+@pytest.mark.real_confirm
+async def test_lasting_deviation_is_confirmed_after_delay(hass, config_entry, lights, hass_storage, noon) -> None:
+    runtime = await start(hass, config_entry, hass_storage, HoldPolicy.HOLD_GROUP)
+    await settle(hass, noon)
+    lights["light.a"].external(brightness=round(30 * 2.55))
+    await hass.async_block_till_done()
+    assert hold(runtime)["group"] is False  # not yet: waiting for confirmation
+    await settle(hass, noon, controller_module.CONFIRM_S + 1)
+    assert hold(runtime)["group"] is True
+
+
+@pytest.mark.real_confirm
+async def test_our_new_command_cancels_pending_confirmation(hass, config_entry, lights, hass_storage, noon) -> None:
+    """A Group Light adjustment while a report awaits confirmation wins: no hold."""
+    runtime = await start(hass, config_entry, hass_storage, HoldPolicy.HOLD_GROUP)
+    await settle(hass, noon)
+    lights["light.a"].external(brightness=round(30 * 2.55))
+    await hass.async_block_till_done()
+    await hass.services.async_call(
+        "light", "turn_on", {"entity_id": GROUP_LIGHT, "brightness_pct": 60}, blocking=True
+    )
+    await hass.async_block_till_done()
+    await settle(hass, noon, controller_module.CONFIRM_S + 1)
+    assert hold(runtime)["group"] is False
 
 
 async def test_changes_while_group_is_off_are_ignored(hass, config_entry, lights, hass_storage, noon) -> None:

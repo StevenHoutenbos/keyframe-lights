@@ -38,6 +38,28 @@ def auto_enable_custom_integrations(enable_custom_integrations):
     return
 
 
+@pytest.fixture(autouse=True)
+def instant_confirm(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Confirm deviating state reports on the next loop iteration instead of after
+    CONFIRM_S, so tests of what a Manual Change does needn't move the clock. Tests of
+    the confirmation itself use @pytest.mark.real_confirm."""
+    if request.node.get_closest_marker("real_confirm") is not None:
+        return
+
+    def call_soon(hass: HomeAssistant, _delay: float, action):
+        async def run() -> None:
+            action(None)
+
+        task = hass.async_create_task(run(), eager_start=False)  # awaited by async_block_till_done
+        return task.cancel
+
+    monkeypatch.setattr(controller_module, "async_call_later", call_soon)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "real_confirm: keep the controller's real CONFIRM_S delay")
+
+
 @dataclass
 class PanelCalls:
     registered: int = 0
