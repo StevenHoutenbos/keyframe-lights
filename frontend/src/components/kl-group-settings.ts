@@ -1,0 +1,271 @@
+import { LitElement, css, html, nothing } from "lit";
+import { property, state } from "lit/decorators.js";
+
+import { icon, mdiAlert, mdiAlertCircle, mdiDelete } from "../icons";
+import { sharedStyles } from "../styles";
+import type { Capabilities, Config, HoldPolicy, LightGroup, LightInfo, ValidationIssue } from "../types";
+import { HOLD_POLICY_LABELS, define, fire, isError, produce } from "../util";
+
+function capabilityLabel(c: Capabilities): string {
+  const parts = [];
+  if (c.brightness) parts.push("brightness");
+  if (c.color_temp) parts.push(`white ${c.min_kelvin ?? "?"}–${c.max_kelvin ?? "?"} K`);
+  if (c.color) parts.push("colour");
+  return parts.length ? parts.join(" · ") : "on/off only";
+}
+
+/** Name, member lights, Hold Policy and advanced options of a Light Group. */
+export class KlGroupSettings extends LitElement {
+  @property({ attribute: false }) group!: LightGroup;
+  @property({ attribute: false }) savedConfig?: Config;
+  @property({ attribute: false }) lights: LightInfo[] = [];
+  @property({ attribute: false }) issues: ValidationIssue[] = [];
+  @property({ type: Boolean }) isNew = false;
+
+  @state() private _filter = "";
+
+  private _change(fn: (g: LightGroup) => void) {
+    fire(this, "group-changed", produce(this.group, fn));
+  }
+
+  private _toggleLight(entityId: string, on: boolean) {
+    this._change((g) => {
+      if (on && !g.lights.includes(entityId)) g.lights.push(entityId);
+      if (!on) g.lights = g.lights.filter((id) => id !== entityId);
+    });
+  }
+
+  protected override render() {
+    const g = this.group;
+    const filter = this._filter.trim().toLowerCase();
+    const known = new Set(this.lights.map((l) => l.entity_id));
+    const missing = g.lights.filter((id) => !known.has(id));
+    const shown = this.lights
+      .filter((l) => !filter || l.name.toLowerCase().includes(filter) || l.entity_id.includes(filter))
+      .sort((a, b) => {
+        const am = g.lights.includes(a.entity_id) ? 0 : 1;
+        const bm = g.lights.includes(b.entity_id) ? 0 : 1;
+        return am - bm || a.name.localeCompare(b.name);
+      });
+    const nameInvalid = !g.name.trim();
+    return html`
+      <div class="layout">
+        <section class="card stack">
+          <h3>Light Group</h3>
+          <label class="field">
+            <span class="label">Name</span>
+            <input
+              type="text"
+              .value=${g.name}
+              aria-invalid=${nameInvalid}
+              @input=${(e: Event) => this._change((d) => (d.name = (e.target as HTMLInputElement).value))}
+            />
+            ${nameInvalid ? html`<span class="small err">A name is required.</span>` : nothing}
+          </label>
+          ${this.issues.length
+            ? html`<div class="stack-s">
+                ${this.issues.map(
+                  (i) => html`<div class="issue ${isError(i) ? "error" : "warning"}">
+                    ${icon(isError(i) ? mdiAlertCircle : mdiAlert, 18)}<span>${i.message}</span>
+                  </div>`,
+                )}
+              </div>`
+            : nothing}
+        </section>
+
+        <section class="card stack lights">
+          <div class="row">
+            <h3>Lights</h3>
+            <span class="badge">${g.lights.length} selected</span>
+          </div>
+          <p class="muted small">A light belongs to at most one Light Group; lights already in another group can’t be picked.</p>
+          <input
+            type="text"
+            placeholder="Filter lights"
+            aria-label="Filter lights"
+            .value=${this._filter}
+            @input=${(e: Event) => (this._filter = (e.target as HTMLInputElement).value)}
+          />
+          <ul class="light-list" role="list">
+            ${missing.map(
+              (id) => html`<li>
+                <label class="light">
+                  <input type="checkbox" checked @change=${() => this._toggleLight(id, false)} />
+                  <span class="text">
+                    <span>${id}</span>
+                    <span class="small err">Not found in Home Assistant</span>
+                  </span>
+                </label>
+              </li>`,
+            )}
+            ${shown.map((l) => {
+              const member = g.lights.includes(l.entity_id);
+              const otherId = l.group_id && l.group_id !== g.id ? l.group_id : null;
+              const other = otherId ? this.savedConfig?.groups[otherId]?.name ?? "another Light Group" : null;
+              const disabled = !!other && !member;
+              return html`<li>
+                <label class="light ${disabled ? "disabled" : ""}">
+                  <input
+                    type="checkbox"
+                    .checked=${member}
+                    ?disabled=${disabled}
+                    @change=${(e: Event) => this._toggleLight(l.entity_id, (e.target as HTMLInputElement).checked)}
+                  />
+                  <span class="text">
+                    <span class="row nm">
+                      <span class="ellipsis">${l.name}</span>
+                      ${l.state === "unavailable"
+                        ? html`<span class="badge">unavailable</span>`
+                        : html`<span class="badge ${l.state === "on" ? "on" : ""}">${l.state}</span>`}
+                    </span>
+                    <span class="small muted ellipsis">${l.entity_id} · ${capabilityLabel(l.capabilities)}</span>
+                    ${other ? html`<span class="small muted">In ${other}</span>` : nothing}
+                  </span>
+                </label>
+              </li>`;
+            })}
+            ${!shown.length && !missing.length ? html`<li class="empty">No lights match.</li>` : nothing}
+          </ul>
+        </section>
+
+        <section class="card stack">
+          <h3 id="hold-h">Hold Policy</h3>
+          <p class="muted small">What happens after a Manual Change — a light changed by something other than Keyframe Lights.</p>
+          <div role="radiogroup" aria-labelledby="hold-h" class="stack-s">
+            ${(Object.keys(HOLD_POLICY_LABELS) as HoldPolicy[]).map(
+              (p) => html`<label class="check">
+                <input
+                  type="radio"
+                  name="hold"
+                  .checked=${g.hold_policy === p}
+                  @change=${() => this._change((d) => (d.hold_policy = p))}
+                />
+                <span class="text">
+                  <span>${HOLD_POLICY_LABELS[p].label}</span>
+                  <span class="small muted">${HOLD_POLICY_LABELS[p].help}</span>
+                </span>
+              </label>`,
+            )}
+          </div>
+          <p class="muted small">Manual Hold ends at the next Dimmer Reset or any adjustment of the Group Light.</p>
+
+          <details>
+            <summary>Advanced</summary>
+            <div class="stack advanced">
+              <label class="field">
+                <span class="label">Update interval (seconds)</span>
+                <input
+                  type="number"
+                  min="5"
+                  max="600"
+                  step="1"
+                  .value=${String(g.update_interval_s)}
+                  @change=${(e: Event) => {
+                    const v = Math.round(Number((e.target as HTMLInputElement).value));
+                    this._change((d) => (d.update_interval_s = Number.isFinite(v) ? Math.min(600, Math.max(5, v)) : 30));
+                  }}
+                />
+                <span class="small muted">How often the Timeline sends updated values to the lights during a Blend. Default 30 s.</span>
+              </label>
+            </div>
+          </details>
+        </section>
+
+        ${this.isNew
+          ? nothing
+          : html`<section class="card stack danger-zone">
+              <h3>Delete Light Group</h3>
+              <p class="muted small">Removes its Scenes, Timelines and Group Light. The lights themselves are not changed.</p>
+              <div><button class="btn danger" @click=${() => fire(this, "delete-group")}>${icon(mdiDelete, 18)} Delete Light Group</button></div>
+            </section>`}
+      </div>
+    `;
+  }
+
+  static override styles = [
+    sharedStyles,
+    css`
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 16px;
+        align-items: start;
+      }
+      .lights {
+        grid-row: span 3;
+      }
+      @media (max-width: 760px) {
+        .layout {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .lights {
+          grid-row: auto;
+        }
+      }
+      .stack-s {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      p {
+        margin: 0;
+      }
+      .err {
+        color: var(--kl-error);
+      }
+      .light-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        max-height: 520px;
+        overflow-y: auto;
+      }
+      .light {
+        display: flex;
+        gap: 12px;
+        align-items: flex-start;
+        padding: 8px 4px;
+        border-bottom: 1px solid var(--kl-divider);
+        cursor: pointer;
+      }
+      .light input {
+        margin-top: 2px;
+      }
+      .light.disabled {
+        cursor: not-allowed;
+        opacity: 0.6;
+      }
+      .light .text {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        flex: 1;
+      }
+      .nm {
+        flex-wrap: nowrap;
+      }
+      .ellipsis {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+      }
+      details summary {
+        cursor: pointer;
+        color: var(--kl-primary);
+        font-weight: 500;
+        padding: 4px 0;
+      }
+      .advanced {
+        padding-top: 8px;
+      }
+      .danger-zone h3 {
+        color: var(--kl-error);
+      }
+    `,
+  ];
+}
+
+define("kl-group-settings", KlGroupSettings);
