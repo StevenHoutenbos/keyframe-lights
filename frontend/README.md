@@ -12,6 +12,7 @@ cd frontend
 npm install
 npm run dev        # mock backend at http://localhost:5173/dev/
 npm run typecheck  # tsc --noEmit
+npm test           # unit tests (vitest) for the framework-free logic, e.g. src/bulk-edit.ts
 npm run build      # writes ../custom_components/keyframe_lights/frontend/keyframe-lights-panel.js
 ```
 
@@ -21,10 +22,9 @@ Run `npm run build` and commit the bundle whenever you change `src/`.
 
 `npm run dev` serves `dev/index.html`. That page mounts `<keyframe-lights-panel>` with a fake `hass` object (`dev/mock-hass.ts`) that handles every `keyframe_lights/*` command against in-memory sample data:
 
-- Two Light Groups (Living room, Kitchen).
-- Lights with different capabilities: white only, colour, colour + white, and brightness only. One light is unavailable and two are not in a group.
-- Scenes with a Scene Default and per-light Light Settings.
-- A Weekdays and a Weekend Timeline that use Clock Keyframes and Solar Keyframes. The Solar Keyframes use sunrise, solar noon, sunset, dawn, dusk and a sun elevation.
+- Five Light Groups modelled on a real house (Bedroom, Bathroom, Dining room, Living room, Toilet), each with an "Every day" Timeline: 06:30, 07:30, solar noon (Compression 100 %), sunset + 30 min (Compression 60 %, an "Evening" Scene with different brightness and kelvin per room) and 23:30.
+- Bathroom and Dining room use one "wind down" Scene at both 06:30 and 23:30 (a shared Scene); the Dining room's has per-light Light Settings on 4 of its 5 lights. The Bedroom's "Night" uses an RGB colour.
+- Lights with different capabilities: white only (some Hue-style 2202–6535 K, some narrower), colour, colour + white, and brightness only. One light is unavailable and two are not in a group.
 
 `dev/mock-engine.ts` is a rough stand-in for the Python engine and is not a reference. It approximates Sun Events, Compression, the Clamp Window, Yearly Spans and Pinning. Its Blend/Fade is linear and uses the Easing Curve. Its validation is simplified.
 
@@ -47,7 +47,8 @@ src/
   keyframe-lights-panel.ts   root element: loading, status subscription, draft/Save/Discard, in-panel dialogs and toasts
   api.ts                     WebSocket command wrappers
   types.ts                   wire types mirroring engine/model.py to_dict shapes
-  preview.ts                 Preview on lights: one Preview per Light Group, Scene preview controller
+  preview.ts                 Preview on lights: one Preview per Light Group, Scene preview controllers
+  bulk-edit.ts               framework-free bulk edit logic: Anchor matching, absolute/relative light values, Scene copies
   defaults.ts, util.ts, styles.ts, icons.ts
   components/
     kl-groups-view.ts        Light Groups list with live status
@@ -55,11 +56,14 @@ src/
     kl-group-settings.ts     name, member lights, Hold Policy, update interval
     kl-scene-library.ts      Scenes, Scene Default, per-light Light Settings, Capture
     kl-light-setting-editor.ts
+    kl-house-view.ts         Whole house: every group's Active Timeline, multi-selection, drag, drafts, Save all
+    kl-bulk-edit-panel.ts    bulk edit of a multi-selection (form, notes, shared Scenes, Apply/Undo, Preview on lights)
     kl-timeline-editor.ts    Timelines/weekdays, date slider, evaluate (debounced), keyframe add/sort
     kl-play-day.ts           "Play day": plays the Timeline for the chosen date on the real lights, 24 h in 60 s
     kl-timeline-track.ts     24 h track: Yearly Span bands, draggable Clock Keyframes, colour strips, playhead
     kl-keyframe-inspector.ts all keyframe fields
 dev/                         mock backend + sample data (not bundled)
+test/                        vitest unit tests (not bundled)
 ```
 
 ## How the panel behaves
@@ -72,4 +76,5 @@ dev/                         mock backend + sample data (not bundled)
 - Keyboard:
   - Tabs: arrow keys.
   - Clock Keyframe on the track: ←/→ moves 5 min, Shift moves 1 min, PageUp/PageDown move 1 h.
+  - Whole house: the same keys move the whole selection; Enter selects a keyframe, Cmd/Ctrl/Shift+Enter adds or removes it, Esc clears the selection.
   - Dialogs: Esc cancels.

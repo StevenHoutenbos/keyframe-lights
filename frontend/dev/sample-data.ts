@@ -18,15 +18,25 @@ const caps = (p: Partial<Capabilities>): Capabilities => ({
 
 export type MockLight = Omit<LightInfo, "group_id">;
 
+/** Hue-style white ambiance: 2202-6535 K. */
+const hueWhite = caps({ color_temp: true, min_kelvin: 2202, max_kelvin: 6535 });
+
 export const LIGHTS: MockLight[] = [
+  { entity_id: "light.bedroom_ceiling", name: "Bedroom ceiling", state: "off", capabilities: caps({ color_temp: true, min_kelvin: 2000, max_kelvin: 6500 }) },
+  { entity_id: "light.bedroom_bedside", name: "Bedside lamp", state: "off", capabilities: caps({ color_temp: true, color: true, min_kelvin: 2000, max_kelvin: 6500 }) },
+  { entity_id: "light.bathroom_ceiling", name: "Bathroom ceiling", state: "on", capabilities: hueWhite },
+  { entity_id: "light.bathroom_mirror", name: "Mirror light", state: "on", capabilities: hueWhite },
+  { entity_id: "light.dining_pendant_1", name: "Dining pendant 1", state: "on", capabilities: hueWhite },
+  { entity_id: "light.dining_pendant_2", name: "Dining pendant 2", state: "on", capabilities: hueWhite },
+  { entity_id: "light.dining_pendant_3", name: "Dining pendant 3", state: "on", capabilities: hueWhite },
+  { entity_id: "light.dining_spots", name: "Dining spots", state: "on", capabilities: caps({ color_temp: true, min_kelvin: 2700, max_kelvin: 5000 }) },
+  { entity_id: "light.dining_cabinet", name: "Cabinet light", state: "on", capabilities: caps({ color_temp: true, color: true, min_kelvin: 2000, max_kelvin: 6500 }) },
   { entity_id: "light.living_ceiling", name: "Living room ceiling", state: "on", capabilities: caps({ color_temp: true, min_kelvin: 2200, max_kelvin: 6500 }) },
   { entity_id: "light.living_floor_lamp", name: "Floor lamp", state: "on", capabilities: caps({ color_temp: true, color: true, min_kelvin: 2000, max_kelvin: 6500 }) },
   { entity_id: "light.living_tv_strip", name: "TV LED strip", state: "on", capabilities: caps({ color: true }) },
   { entity_id: "light.living_reading", name: "Reading lamp", state: "off", capabilities: caps({}) },
-  { entity_id: "light.kitchen_spots", name: "Kitchen spots", state: "on", capabilities: caps({ color_temp: true, min_kelvin: 2700, max_kelvin: 5000 }) },
-  { entity_id: "light.kitchen_pendant", name: "Kitchen pendant", state: "on", capabilities: caps({ color_temp: true, color: true, min_kelvin: 2000, max_kelvin: 6500 }) },
+  { entity_id: "light.toilet", name: "Toilet light", state: "off", capabilities: caps({ color_temp: true, min_kelvin: 2200, max_kelvin: 4000 }) },
   { entity_id: "light.hallway", name: "Hallway", state: "unavailable", capabilities: caps({}) },
-  { entity_id: "light.bedroom", name: "Bedroom", state: "off", capabilities: caps({ color_temp: true, min_kelvin: 2200, max_kelvin: 4000 }) },
   { entity_id: "light.office_desk", name: "Office desk lamp", state: "on", capabilities: caps({ color_temp: true, color: true, min_kelvin: 2000, max_kelvin: 6500 }) },
 ].sort((a, b) => a.entity_id.localeCompare(b.entity_id));
 
@@ -66,126 +76,156 @@ const kf = (scene_id: string, p: Partial<Keyframe> & Pick<Keyframe, "kind">): Ke
   ...p,
 });
 
+interface DayScenes {
+  /** 06:30 */
+  early: string;
+  /** 07:30 */
+  morning: string;
+  /** Solar noon */
+  noon: string;
+  /** Sunset + 30 min */
+  evening: string;
+  /** 23:30 */
+  late: string;
+}
+
+/**
+ * The house's "Every day" Timeline: 06:30, 07:30, solar noon (Compression
+ * 100 %), sunset + 30 min (Compression 60 %) and 23:30.
+ */
+function everyDay(prefix: string, s: DayScenes, p: { earlyAutoOn?: boolean; lateFade?: number } = {}) {
+  return {
+    id: `${prefix}_every`,
+    name: "Every day",
+    weekdays: [0, 1, 2, 3, 4, 5, 6],
+    keyframes: [
+      kf(s.early, {
+        kind: "clock",
+        clock_time: "06:30",
+        auto_on: p.earlyAutoOn ?? false,
+        transition: { kind: "fade", fade_minutes: 15, easing: { preset: "ease_out", bezier: null } },
+      }),
+      kf(s.morning, { kind: "clock", clock_time: "07:30" }),
+      kf(s.noon, { kind: "solar", sun: sun("noon", { compression: 100 }), transition: { kind: "blend", fade_minutes: 10, easing: { preset: "ease_in_out", bezier: null } } }),
+      kf(s.evening, { kind: "solar", sun: sun("sunset", { offset_minutes: 30, compression: 60 }) }),
+      kf(s.late, {
+        kind: "clock",
+        clock_time: "23:30",
+        reset_dimmer: true,
+        transition: { kind: "fade", fade_minutes: p.lateFade ?? 30, easing: { preset: "linear", bezier: null } },
+      }),
+    ],
+  };
+}
+
+const base = { boost_color: "timeline" as const, update_interval_s: 30, dimmer_responses: {}, light_options: {} };
+
+const bedroom: LightGroup = {
+  ...base,
+  id: "bedroom",
+  name: "Bedroom",
+  lights: ["light.bedroom_ceiling", "light.bedroom_bedside"],
+  hold_policy: "hold_group",
+  scenes: {
+    b_wake: scene("b_wake", "Wake up", ls(true, 50, 2700)),
+    b_morning: scene("b_morning", "Morning", ls(true, 80, 4000)),
+    b_bright: scene("b_bright", "Bright", ls(true, 100, 4500)),
+    b_evening: scene("b_evening", "Evening", ls(true, 40, 2000), { "light.bedroom_bedside": ls(null, 25) }),
+    // A colour, not a colour temperature: a relative colour temperature leaves it alone.
+    b_night: scene("b_night", "Night", ls(true, 8, null, [255, 70, 20]), { "light.bedroom_ceiling": ls(false, null) }),
+  },
+  timelines: {
+    b_every: everyDay("b", { early: "b_wake", morning: "b_morning", noon: "b_bright", evening: "b_evening", late: "b_night" }, { earlyAutoOn: true }),
+  },
+};
+
+const bathroom: LightGroup = {
+  ...base,
+  id: "bathroom",
+  name: "Bathroom",
+  lights: ["light.bathroom_ceiling", "light.bathroom_mirror"],
+  hold_policy: "hold_light",
+  scenes: {
+    // Used at 06:30 and 23:30.
+    w_wind: scene("w_wind", "wind down", ls(true, 35, 2202), { "light.bathroom_mirror": ls(null, 50) }),
+    w_morning: scene("w_morning", "Morning", ls(true, 100, 4000)),
+    w_bright: scene("w_bright", "Bright", ls(true, 100, 5000)),
+    w_evening: scene("w_evening", "Evening", ls(true, 80, 2202)),
+  },
+  timelines: {
+    w_every: everyDay("w", { early: "w_wind", morning: "w_morning", noon: "w_bright", evening: "w_evening", late: "w_wind" }, { lateFade: 15 }),
+  },
+};
+
+const dining: LightGroup = {
+  ...base,
+  id: "dining",
+  name: "Dining room",
+  lights: ["light.dining_pendant_1", "light.dining_pendant_2", "light.dining_pendant_3", "light.dining_spots", "light.dining_cabinet"],
+  hold_policy: "hold_group",
+  scenes: {
+    // Used at 06:30 and 23:30; per-light values on 4 of the 5 lights.
+    d_wind: scene("d_wind", "wind down", ls(true, 30, 2202), {
+      "light.dining_pendant_1": ls(null, 20),
+      "light.dining_pendant_2": ls(null, 20, 2400),
+      "light.dining_spots": ls(false, null),
+      "light.dining_cabinet": ls(null, 40, null, [255, 140, 60]),
+    }),
+    d_morning: scene("d_morning", "Morning", ls(true, 90, 4000)),
+    d_bright: scene("d_bright", "Bright", ls(true, 100, 4500), { "light.dining_cabinet": ls(false, null) }),
+    d_evening: scene("d_evening", "Evening", ls(true, 80, 2700), { "light.dining_spots": ls(null, 60) }),
+  },
+  timelines: {
+    d_every: everyDay("d", { early: "d_wind", morning: "d_morning", noon: "d_bright", evening: "d_evening", late: "d_wind" }),
+  },
+};
+
 const living: LightGroup = {
+  ...base,
   id: "living",
   name: "Living room",
   lights: ["light.living_ceiling", "light.living_floor_lamp", "light.living_tv_strip", "light.living_reading"],
   hold_policy: "hold_group",
-  boost_color: "timeline",
-  update_interval_s: 30,
   scenes: {
-    lr_morning: scene("lr_morning", "Morning", ls(true, 60, 3000), { "light.living_tv_strip": ls(false, null) }),
-    lr_day: scene("lr_day", "Day", ls(true, 100, 4500), {
+    l_early: scene("l_early", "Early", ls(true, 40, 2700), { "light.living_tv_strip": ls(false, null), "light.living_reading": ls(false, null) }),
+    l_morning: scene("l_morning", "Morning", ls(true, 70, 3500), { "light.living_tv_strip": ls(false, null) }),
+    l_day: scene("l_day", "Day", ls(true, 100, 4500), {
       "light.living_floor_lamp": ls(false, null),
       "light.living_tv_strip": ls(false, null),
       "light.living_reading": ls(false, null),
     }),
-    lr_evening: scene("lr_evening", "Evening", ls(true, 55, 2700), {
-      "light.living_ceiling": ls(null, 35),
+    l_evening: scene("l_evening", "Evening", ls(true, 70, 2700), {
+      "light.living_ceiling": ls(null, 45),
       "light.living_tv_strip": ls(null, 40, null, [255, 120, 40]),
       "light.living_reading": ls(null, 80),
     }),
-    lr_night: scene("lr_night", "Night", ls(true, 15, 2200), {
+    l_night: scene("l_night", "Night", ls(true, 15, 2200), {
       "light.living_ceiling": ls(false, null),
       "light.living_reading": ls(false, null),
       "light.living_tv_strip": ls(null, 10, null, [180, 40, 10]),
     }),
-    lr_off: scene("lr_off", "Off", ls(false, null)),
   },
   timelines: {
-    lr_weekdays: {
-      id: "lr_weekdays",
-      name: "Weekdays",
-      weekdays: [0, 1, 2, 3, 4],
-      keyframes: [
-        kf("lr_morning", {
-          kind: "clock",
-          clock_time: "06:45",
-          auto_on: true,
-          transition: { kind: "fade", fade_minutes: 20, easing: { preset: "ease_out", bezier: null } },
-        }),
-        kf("lr_day", {
-          kind: "solar",
-          sun: sun("sunrise", { offset_minutes: 45, compression: 40, clamp: { earliest: "07:30", latest: "09:30" } }),
-          transition: { kind: "blend", fade_minutes: 10, easing: { preset: "ease_in_out", bezier: null } },
-        }),
-        kf("lr_evening", { kind: "solar", sun: sun("sunset", { offset_minutes: -30, compression: 70 }) }),
-        kf("lr_night", {
-          kind: "clock",
-          clock_time: "22:30",
-          transition: { kind: "fade", fade_minutes: 30, easing: { preset: "linear", bezier: null } },
-        }),
-        kf("lr_off", {
-          kind: "clock",
-          clock_time: "23:45",
-          reset_dimmer: true,
-          transition: { kind: "fade", fade_minutes: 15, easing: { preset: "ease_in", bezier: null } },
-        }),
-      ],
-    },
-    lr_weekend: {
-      id: "lr_weekend",
-      name: "Weekend",
-      weekdays: [5, 6],
-      keyframes: [
-        kf("lr_morning", {
-          kind: "clock",
-          clock_time: "08:30",
-          auto_on: true,
-          transition: { kind: "fade", fade_minutes: 30, easing: { preset: "ease_out", bezier: null } },
-        }),
-        kf("lr_day", { kind: "solar", sun: sun("noon", { compression: 50 }) }),
-        kf("lr_evening", { kind: "solar", sun: sun("elevation", { elevation: 6, direction: "setting", compression: 80 }) }),
-        kf("lr_night", {
-          kind: "clock",
-          clock_time: "23:30",
-          transition: { kind: "fade", fade_minutes: 30, easing: { preset: "linear", bezier: null } },
-        }),
-      ],
-    },
+    l_every: everyDay("l", { early: "l_early", morning: "l_morning", noon: "l_day", evening: "l_evening", late: "l_night" }),
   },
-  dimmer_responses: {},
-  light_options: {},
 };
 
-const kitchen: LightGroup = {
-  id: "kitchen",
-  name: "Kitchen",
-  lights: ["light.kitchen_spots", "light.kitchen_pendant"],
-  hold_policy: "hold_light",
-  boost_color: "timeline",
-  update_interval_s: 20,
+const toilet: LightGroup = {
+  ...base,
+  id: "toilet",
+  name: "Toilet",
+  lights: ["light.toilet"],
+  hold_policy: "enforce",
   scenes: {
-    k_bright: scene("k_bright", "Bright", ls(true, 100, 4000)),
-    k_cooking: scene("k_cooking", "Cooking", ls(true, 90, 3500), { "light.kitchen_pendant": ls(null, 70, null, [255, 170, 90]) }),
-    k_dim: scene("k_dim", "Dim", ls(true, 25, 2700)),
-    k_off: scene("k_off", "Off", ls(false, null)),
+    t_early: scene("t_early", "Early", ls(true, 30, 2700)),
+    t_morning: scene("t_morning", "Morning", ls(true, 80, 3500)),
+    t_bright: scene("t_bright", "Bright", ls(true, 100, 4000)),
+    t_evening: scene("t_evening", "Evening", ls(true, 45, 2700)),
+    t_night: scene("t_night", "Night", ls(true, 10, 2200)),
   },
   timelines: {
-    k_every: {
-      id: "k_every",
-      name: "Every day",
-      weekdays: [0, 1, 2, 3, 4, 5, 6],
-      keyframes: [
-        kf("k_bright", {
-          kind: "solar",
-          auto_on: true,
-          sun: sun("dawn", { compression: 30, clamp: { earliest: "06:00", latest: null } }),
-          transition: { kind: "fade", fade_minutes: 15, easing: { preset: "ease_out", bezier: null } },
-        }),
-        kf("k_cooking", { kind: "clock", clock_time: "18:00" }),
-        kf("k_dim", { kind: "solar", sun: sun("dusk", { offset_minutes: 30, compression: 50 }) }),
-        kf("k_off", {
-          kind: "clock",
-          clock_time: "23:15",
-          reset_dimmer: true,
-          transition: { kind: "fade", fade_minutes: 10, easing: { preset: "linear", bezier: null } },
-        }),
-      ],
-    },
+    t_every: everyDay("t", { early: "t_early", morning: "t_morning", noon: "t_bright", evening: "t_evening", late: "t_night" }, { lateFade: 10 }),
   },
-  dimmer_responses: {},
-  light_options: {},
 };
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
@@ -263,32 +303,34 @@ export function sampleManualChanges(): Record<string, ManualChangeRecord[]> {
         60 * 26,
       ),
     ],
-    kitchen: [
+    bathroom: [
       change(
         {
-          entity_id: "light.kitchen_pendant",
-          light_name: "Kitchen pendant",
+          entity_id: "light.bathroom_mirror",
+          light_name: "Mirror light",
           policy: "hold_light",
           source: "device",
           source_name: "Hue Dimmer Remote",
-          expected: ls(true, 70, null, [255, 170, 90]),
+          expected: ls(true, 80, 2202),
           observed: ls(true, 100, 4000),
-          summary: "Kitchen pendant was set to 100%, 4000 K outside Home Assistant (device or app).",
+          summary: "Mirror light was set to 100%, 4000 K outside Home Assistant (device or app).",
         },
         12,
       ),
+    ],
+    toilet: [
       change(
         {
-          entity_id: "light.kitchen_spots",
-          light_name: "Kitchen spots",
+          entity_id: "light.toilet",
+          light_name: "Toilet light",
           policy: "enforce",
           source: "script",
           source_name: "Cleaning mode",
           source_entity_id: "script.cleaning_mode",
           service: "light.turn_on",
-          expected: ls(true, 90, 3500),
-          observed: ls(true, 100, 5000),
-          summary: "Kitchen spots were set to 100%, 5000 K by the script Cleaning mode; the Timeline put them back.",
+          expected: ls(true, 80, 3500),
+          observed: ls(true, 100, 4000),
+          summary: "Toilet light was set to 100%, 4000 K by the script Cleaning mode; the Timeline put it back.",
         },
         60 * 50,
       ),
@@ -297,5 +339,6 @@ export function sampleManualChanges(): Record<string, ManualChangeRecord[]> {
 }
 
 export function sampleConfig(): Config {
-  return structuredClone({ version: 1, groups: { [living.id]: living, [kitchen.id]: kitchen } });
+  const groups = [bedroom, bathroom, dining, living, toilet];
+  return structuredClone({ version: 1, groups: Object.fromEntries(groups.map((g) => [g.id, g])) });
 }

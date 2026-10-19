@@ -338,7 +338,7 @@ export class MockBackend {
         prev = (before[before.length - 1] ?? placed[placed.length - 1])?.kf.id ?? null;
         next = (placed.find((p) => p.minute > now.minute) ?? placed[0])?.kf.id ?? null;
       }
-      const isOn = group.id !== "kitchen" || now.minute > 6 * 60;
+      const isOn = group.id !== "toilet" || now.minute > 6 * 60;
       const st: GroupStatus = {
         is_on: isOn,
         paused: false,
