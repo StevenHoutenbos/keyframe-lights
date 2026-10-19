@@ -298,3 +298,87 @@ async def test_switch_on_against_the_timeline_keeps_the_hold(
 
     assert status(runtime)["manual_hold"]["group"] is True
     assert hass.states.get("light.a").state == "on"
+
+
+# --- switched off from outside -------------------------------------------------------
+
+
+async def test_all_switched_off_switches_the_group_off(
+    hass, config_entry, lights, hass_storage, noon, caplog
+) -> None:
+    """The Hue app (or a Hue group) switches the whole room off: the Light Group is off,
+    no Manual Change, nothing sent; switching a light on later brings the Timeline back."""
+    caplog.set_level(logging.INFO, logger="custom_components.keyframe_lights")
+    runtime = await start(hass, config_entry, hass_storage, on=True)
+    await settle(hass, noon)
+    counts = call_counts(lights)
+
+    lights["light.a"].external(on=False)
+    lights["light.b"].external(on=False)
+    await hass.async_block_till_done()
+
+    assert status(runtime)["is_on"] is False
+    assert status(runtime)["manual_hold"] == {"group": False, "lights": []}
+    assert hass.states.get(GROUP_LIGHT).state == "off"
+    assert call_counts(lights) == counts
+    assert "Keyframe Lights: Living room switched off" in caplog.text
+
+    await settle(hass, noon)
+    lights["light.b"].external(brightness=255, kelvin=2700)
+    await hass.async_block_till_done()
+    assert status(runtime)["is_on"] is True
+    assert brightness_pct(hass, "light.a") == 80
+    assert brightness_pct(hass, "light.b") == 80
+
+
+@pytest.mark.real_confirm
+async def test_hue_group_switching_off_leaves_no_manual_change(
+    hass, config_entry, lights, hass_storage, noon
+) -> None:
+    """The first member's off report awaits confirmation; once all are off the group is
+    off and that pending report is dropped."""
+    runtime = await start(hass, config_entry, hass_storage, on=True)
+    await settle(hass, noon)
+    lights["light.a"].external(on=False)
+    await hass.async_block_till_done()
+    lights["light.b"].external(on=False)
+    await hass.async_block_till_done()
+    await settle(hass, noon, controller_module.CONFIRM_S + 1)
+    assert status(runtime)["is_on"] is False
+    assert status(runtime)["manual_hold"] == {"group": False, "lights": []}
+    assert status(runtime)["manual_changes"] == []
+
+
+async def test_one_light_switched_off_is_still_a_manual_change(
+    hass, config_entry, lights, hass_storage, noon
+) -> None:
+    runtime = await start(hass, config_entry, hass_storage, on=True)
+    await settle(hass, noon)
+    lights["light.a"].external(on=False)
+    await hass.async_block_till_done()
+    assert status(runtime)["is_on"] is True
+    assert status(runtime)["manual_hold"]["group"] is True
+
+
+async def test_all_switched_off_ends_a_manual_hold(hass, config_entry, lights, hass_storage, noon) -> None:
+    runtime = await start(hass, config_entry, hass_storage, on=True)
+    await settle(hass, noon)
+    lights["light.a"].external(brightness=40)
+    await hass.async_block_till_done()
+    assert status(runtime)["manual_hold"]["group"] is True
+    lights["light.a"].external(on=False)
+    lights["light.b"].external(on=False)
+    await hass.async_block_till_done()
+    assert status(runtime)["is_on"] is False
+    assert status(runtime)["manual_hold"] == {"group": False, "lights": []}
+    assert status(runtime)["hold_cause"] is None
+
+
+async def test_late_off_report_while_in_flight_is_ignored(hass, config_entry, lights, hass_storage, noon) -> None:
+    """Right after we sent targets (in flight), an off report from the bridge must not
+    switch the group off."""
+    runtime = await start(hass, config_entry, hass_storage, on=True)
+    lights["light.a"].external(on=False)
+    lights["light.b"].external(on=False)
+    await hass.async_block_till_done()
+    assert status(runtime)["is_on"] is True
