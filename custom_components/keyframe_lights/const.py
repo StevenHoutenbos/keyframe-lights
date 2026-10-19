@@ -12,3 +12,12 @@ PANEL_STATIC_URL = f"/{DOMAIN}_static"
 PANEL_JS_FILENAME = "keyframe-lights-panel.js"
 
 PLATFORMS = ["light", "switch"]
+
+# Dispatcher signals; payload: group_id. Sent when a Light Group is saved for the
+# first time (entities must be created) or deleted (entities must go).
+SIGNAL_GROUP_ADDED = f"{DOMAIN}_group_added"
+SIGNAL_GROUP_REMOVED = f"{DOMAIN}_group_removed"
+
+# Repairs issue (one per Light Group) raised when a group's Timelines stop
+# validating, e.g. Yearly Spans overlapping after the home location changed.
+ISSUE_TIMELINE_OVERLAP = "timeline_overlap"
