@@ -145,6 +145,70 @@ async def test_changes_while_paused_are_ignored(hass, config_entry, lights, hass
     assert hold(runtime)["group"] is False
 
 
+async def test_resume_resends_lights_changed_while_paused(
+    hass, config_entry, lights, hass_storage, noon
+) -> None:
+    """Issue #28: a light changed during a Timeline Pause whose target did not change
+    was not resent on resume, and its next state report put the group on Manual Hold."""
+    runtime = await start(hass, config_entry, hass_storage, HoldPolicy.HOLD_GROUP)
+    controller = runtime.controllers["living"]
+    await settle(hass, noon)
+    await controller.async_set_paused(True)
+    lights["light.a"].external(brightness=255)  # e.g. the lights were used meanwhile
+    await hass.async_block_till_done()
+    sent_before = len(lights["light.a"].calls)
+
+    await controller.async_set_paused(False)
+    await hass.async_block_till_done()
+    assert len(lights["light.a"].calls) == sent_before + 1
+    service, data = lights["light.a"].last
+    assert service == "turn_on"
+    assert data["transition"] == 1.0  # immediately, not over the update interval
+    assert brightness_pct(hass, "light.a") == 80
+    assert hold(runtime)["group"] is False
+
+    # The bulb's own reports while it moves from 100 % back to 80 % are expected ...
+    lights["light.a"].external(brightness=round(90 * 2.55))
+    await hass.async_block_till_done()
+    assert hold(runtime)["group"] is False
+    # ... and so is its settled report afterwards.
+    await settle(hass, noon)
+    lights["light.a"].external(brightness=204, kelvin=4000)
+    await hass.async_block_till_done()
+    assert hold(runtime) == {"group": False, "lights": []}
+
+
+async def test_resume_resends_every_light(hass, config_entry, lights, hass_storage, noon) -> None:
+    runtime = await start(hass, config_entry, hass_storage, HoldPolicy.HOLD_LIGHT)
+    controller = runtime.controllers["living"]
+    await settle(hass, noon)
+    await controller.async_set_paused(True)
+    counts = {eid: len(light.calls) for eid, light in lights.items()}
+    await controller.async_set_paused(False)
+    await hass.async_block_till_done()
+    assert {eid: len(light.calls) for eid, light in lights.items()} == {
+        eid: count + 1 for eid, count in counts.items()
+    }
+
+
+async def test_group_light_on_resends_lights_changed_while_off(
+    hass, config_entry, lights, hass_storage, noon
+) -> None:
+    runtime = await start(hass, config_entry, hass_storage, HoldPolicy.HOLD_GROUP)
+    await hass.services.async_call("light", "turn_off", {"entity_id": GROUP_LIGHT}, blocking=True)
+    await hass.async_block_till_done()
+    await settle(hass, noon)
+    lights["light.a"].external(brightness=255)
+    await hass.async_block_till_done()
+    await hass.services.async_call("light", "turn_on", {"entity_id": GROUP_LIGHT}, blocking=True)
+    await hass.async_block_till_done()
+    assert brightness_pct(hass, "light.a") == 80
+    await settle(hass, noon)
+    lights["light.a"].external(brightness=204, kelvin=4000)
+    await hass.async_block_till_done()
+    assert hold(runtime)["group"] is False
+
+
 @pytest.mark.parametrize("policy", [HoldPolicy.HOLD_GROUP, HoldPolicy.HOLD_LIGHT, HoldPolicy.ENFORCE])
 async def test_unavailable_light_rejoins_without_manual_hold(
     hass, config_entry, lights, hass_storage, noon, policy

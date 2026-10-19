@@ -14,3 +14,4 @@ We chose this because many integrations (Zigbee2MQTT, ZHA polling, some Wi-Fi bu
 
 - A colour-only Manual Change made during the in-flight window of one of our commands is missed. With the default 30 s interval most lights are idle between visible changes, so this is rare; the next comparison happens on the next foreign state report.
 - Changes made while the Group Light is off or the Timeline is paused are not Manual Changes; switching the Group Light on (or resuming) puts every light back on the Timeline anyway.
+- "What we last sent" is only meaningful while we have been driving the light. So whenever the Timeline (re)takes control (Group Light on/adjusted, resume, Reset Dimmer, Auto On, end of a Preview, return from unavailable) it forgets that bookkeeping and resends every driven light its target at once; the in-flight envelope then starts at the light's actual state when the command goes out (#28). During a Preview nothing is detected at all.

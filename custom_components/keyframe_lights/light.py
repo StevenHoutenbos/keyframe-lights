@@ -93,7 +93,7 @@ class GroupLight(KeyframeLightsEntity, LightEntity, RestoreEntity):
             "manual_hold": c.held_group,
             "held_lights": sorted(c.held_lights),
             "paused": c.paused,
-            "previewing": False,
+            "previewing": c.previewing,
         }
 
     async def async_turn_on(self, **kwargs: Any) -> None:

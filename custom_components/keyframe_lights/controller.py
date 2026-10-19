@@ -5,6 +5,14 @@ and runs the update loop described in docs/plan.md ▸ Runtime behaviour. All ma
 comes from the engine; this module only decides *when* to evaluate and send.
 
 Manual Change detection is described in docs/adr/0002-manual-change-detection.md.
+
+Whenever the Timeline (re)takes control of the lights (Group Light on or adjusted,
+resume from Timeline Pause, Reset Dimmer, Auto On, end of a Preview, a light back
+from unavailable) the per-light bookkeeping is forgotten and every driven light is
+sent its current target at once: while we were not driving, the lights may have been
+changed, so what we last sent says nothing about where they are now (issue #28).
+While a Preview runs (preview.py) the controller sends nothing and ignores its
+lights' state reports.
 """
 
 from __future__ import annotations
@@ -153,6 +161,7 @@ class GroupController:
         self.override_day = None
         self._last_auto_on: str | None = None
         self._last_arrival: str | None = None
+        self._previews = 0  # running Previews that cover this group's lights
 
         # Per-light bookkeeping
         self._last_sent: dict[str, LightSetting] = {}
@@ -300,8 +309,12 @@ class GroupController:
             "active_timeline_id": self.active_timeline_id,
             "previous_keyframe_id": self.previous_keyframe_id,
             "next_keyframe_id": self.next_keyframe_id,
-            "previewing": False,
+            "previewing": self.previewing,
         }
+
+    @property
+    def previewing(self) -> bool:
+        return self._previews > 0
 
     # --- Group Light / Timeline Pause ----------------------------------------
 
@@ -317,7 +330,7 @@ class GroupController:
         if brightness_pct is not None and frame is not None:
             self.dimmer = dimmer_engine.state_for_requested_brightness(frame, brightness_pct)
         self._release_holds()
-        await self._async_apply_now(now, transition, context=context)
+        await self._async_take_control(now, transition, context=context)
         self._notify()
 
     async def async_turn_off(self, transition: float | None = None, context: Context | None = None) -> None:
@@ -337,8 +350,45 @@ class GroupController:
             return
         self.paused = paused
         if not paused:
-            self._async_tick()
+            self._async_tick(take_control=True)
         self._notify()
+
+    # --- Preview (preview.py) ----------------------------------------------------
+
+    @callback
+    def async_begin_preview(self) -> None:
+        """A Preview drives (some of) this group's lights: stop sending and stop
+        detecting Manual Changes until async_end_preview."""
+        self._previews += 1
+        if self._previews == 1:
+            self._cancel_stagger()
+            self._notify()
+
+    async def async_end_preview(self) -> set[str]:
+        """The Preview ended. When the Timeline is driving the group (on, not paused,
+        not on Manual Hold) it takes control again right away. Returns the lights it
+        drives now; the Preview restores the others to how it found them."""
+        if self._previews == 0:
+            return set()
+        self._previews -= 1
+        if self._previews:
+            return set(self.group.lights)  # another Preview still has them
+        self._notify()
+        if not self._started:
+            return set()
+        now = dt_util.now()
+        self._forget_lights()
+        if self.paused or not self.is_on or self.held_group or self._evaluate(now) is None:
+            return set()
+        driven = {eid for eid in self.group.lights if eid not in self.held_lights and self._available(eid)}
+        await self._async_take_control(now, None)
+        self._notify()
+        return driven
+
+    @callback
+    def async_claim_context(self, context: Context) -> None:
+        """Treat state changes caused by `context` (a Preview's commands) as ours."""
+        self._remember_context(context)
 
     # --- update loop -----------------------------------------------------------
 
@@ -373,30 +423,40 @@ class GroupController:
         return self.frame
 
     @callback
-    def _async_tick(self) -> None:
+    def _async_tick(self, take_control: bool = False) -> None:
+        """Evaluate and send visible changes. With take_control (or at a Reset Dimmer
+        keyframe) every driven light is sent its target now instead."""
         if not self._started:
             return
         now = dt_util.now()
         frame = self._evaluate(now)
         if frame is not None:
-            self._handle_arrival(frame)
-            driving = not self.paused and not self._handle_auto_on(frame, now)
+            take_control = self._handle_arrival(frame) or take_control
+            if take_control:
+                self._forget_lights()
+            driving = not self.paused and not self.previewing and not self._handle_auto_on(frame, now)
             if driving and self.is_on and not self.held_group:
-                self._update_lights(now)
+                if take_control:
+                    self._track(self._async_take_control(now, None))
+                else:
+                    self._update_lights(now)
             self._schedule_next_event(frame.segment, now)
         self._notify()
 
-    def _handle_arrival(self, frame: Frame) -> None:
-        """Reset Dimmer at keyframe arrival: Dimmer Reset + release all Manual Holds."""
+    def _handle_arrival(self, frame: Frame) -> bool:
+        """Reset Dimmer at keyframe arrival: Dimmer Reset + release all Manual Holds.
+        True when it happened (the Timeline then takes control of every light)."""
         previous = frame.segment.previous
         key = occurrence_key(previous)
         if key == self._last_arrival:
-            return
+            return False
         self._last_arrival = key
-        if previous.keyframe.reset_dimmer:
-            _LOGGER.debug("%s: keyframe %s resets the dimmer", self.group.id, previous.keyframe.id)
-            self.dimmer = DimmerState()
-            self._release_holds()
+        if not previous.keyframe.reset_dimmer:
+            return False
+        _LOGGER.debug("%s: keyframe %s resets the dimmer", self.group.id, previous.keyframe.id)
+        self.dimmer = DimmerState()
+        self._release_holds()
+        return True
 
     def _handle_auto_on(self, frame: Frame, now: datetime) -> bool:
         """Auto On once per occurrence of the arriving keyframe. True when it fired."""
@@ -413,7 +473,8 @@ class GroupController:
         self.is_on = True
         self.dimmer = DimmerState()
         self._release_holds()
-        self._track(self._async_apply_now(now, None))
+        if not self.previewing:
+            self._track(self._async_take_control(now, None))
         return True
 
     def _targets(self, now: datetime) -> tuple[Frame, float, bool] | None:
@@ -458,6 +519,14 @@ class GroupController:
         else:
             self._stagger_task = self._track(self._async_send_staggered(commands, transition_s))
 
+    async def _async_take_control(
+        self, now: datetime, transition: float | None, context: Context | None = None
+    ) -> None:
+        """The Timeline (re)takes control: forget what was sent before (the lights may
+        have been changed meanwhile) and send every driven light its target now."""
+        self._forget_lights()
+        await self._async_apply_now(now, transition, context=context)
+
     async def _async_apply_now(
         self,
         now: datetime,
@@ -501,6 +570,7 @@ class GroupController:
     def _command(self, eid: str, target: LightSetting, transition_s: float) -> _Command:
         service, data = throttle.service_call(target, self._runtime.capabilities(eid), transition_s)
         state = self.hass.states.get(eid)
+        # Refined in _async_call with the state at the moment the command goes out.
         self._flight_from[eid] = (
             self._observed(state) if state is not None else self._last_sent.get(eid, target)
         )
@@ -509,10 +579,13 @@ class GroupController:
 
     def _new_context(self, parent: Context | None = None) -> Context:
         context = Context(parent_id=parent.id if parent else None)
+        self._remember_context(context)
+        return context
+
+    def _remember_context(self, context: Context) -> None:
         self._contexts[context.id] = None
         while len(self._contexts) > MAX_CONTEXTS:
             self._contexts.popitem(last=False)
-        return context
 
     def _is_ours(self, context: Context | None) -> bool:
         if context is None:
@@ -549,6 +622,12 @@ class GroupController:
             self._track(self._async_call(command, context))
 
     async def _async_call(self, command: _Command, context: Context) -> None:
+        if self.previewing:
+            return  # a Preview has the lights
+        # The in-flight window covers the move from where the light actually is when
+        # the command goes out (a staggered command leaves up to ~1 s after it was made).
+        if (state := self.hass.states.get(command.entity_id)) is not None and state.state not in _NOT_THERE:
+            self._flight_from[command.entity_id] = self._observed(state)
         try:
             await self.hass.services.async_call(
                 "light",
@@ -597,6 +676,10 @@ class GroupController:
         self._flight_from.pop(eid, None)
         self._in_flight_until.pop(eid, None)
 
+    def _forget_lights(self) -> None:
+        for eid in self.group.lights:
+            self._forget_light(eid)
+
     def _release_holds(self) -> None:
         self.held_group = False
         self.held_lights.clear()
@@ -615,7 +698,7 @@ class GroupController:
         if old is None or old.state in _NOT_THERE:
             self._async_light_returned(eid)
             return
-        if self._is_ours(event.context):
+        if self._is_ours(event.context) or self.previewing:
             return
         if not self.is_on or self.paused or self.held_group or eid in self.held_lights:
             return  # the Timeline is not driving this light right now
@@ -662,7 +745,7 @@ class GroupController:
         """A light came back from unavailable: it rejoins the Timeline without Manual Hold."""
         self._forget_light(eid)
         self.held_lights.discard(eid)
-        if self.is_on and not self.paused and not self.held_group:
+        if self.is_on and not self.paused and not self.held_group and not self.previewing:
             now = dt_util.now()
             if self._evaluate(now) is not None:
                 self._track(self._async_apply_now(now, None, [eid]))

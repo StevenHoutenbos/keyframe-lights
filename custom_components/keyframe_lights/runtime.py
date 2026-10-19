@@ -40,6 +40,7 @@ from .controller import GroupController
 from .engine import scene as scene_engine
 from .engine import timeline
 from .engine.model import Capabilities, Config, LightGroup, Location, ValidationIssue
+from .preview import PreviewManager
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -56,6 +57,7 @@ class KeyframeLightsRuntime:
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._config = Config()
         self.controllers: dict[str, GroupController] = {}
+        self.preview = PreviewManager(hass, self)
         self._status_listeners: list[Callable[[], None]] = []
         self._unsubs: list[CALLBACK_TYPE] = []
         self._started = False
@@ -81,6 +83,7 @@ class KeyframeLightsRuntime:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
+        await self.preview.async_stop_all()
         for controller in self.controllers.values():
             controller.async_stop()
 
@@ -146,6 +149,7 @@ class KeyframeLightsRuntime:
         if is_new:
             controller = self._new_controller(group)
             self.controllers[group.id] = controller
+            self.preview.async_controller_added(controller)
             if self._started:
                 controller.async_start()
             async_dispatcher_send(self.hass, SIGNAL_GROUP_ADDED, group.id)
