@@ -181,6 +181,21 @@ def describe(setting: LightSetting) -> list[str]:
     return parts or ["on"]
 
 
+def describe_source(source: Source, source_name: str | None) -> str:
+    """Who made a change, to follow a verb: "by automation 'Hue Dimmer Remote'",
+    "by Steven via light.turn_on", "outside Home Assistant (device or app)"."""
+    if source.source == SOURCE_USER:
+        who = f"by {source_name or 'a user'}"
+        if source.service:
+            who += f" via {source.service}"
+        return who
+    if source.source in (SOURCE_AUTOMATION, SOURCE_SCRIPT):
+        return f"by {source.source} '{source_name or source.source_entity_id or 'unknown'}'"
+    if source.source == SOURCE_SERVICE:
+        return f"by a {source.service} service call"
+    return "outside Home Assistant (device or app)"
+
+
 def summary(
     light_name: str,
     source: Source,
@@ -191,16 +206,7 @@ def summary(
 ) -> str:
     """e.g. "Bedroom night stand changed by automation 'Hue Dimmer Remote' at 11:26:03
     — expected 77 % · 3831 K, got 15 %"."""
-    if source.source == SOURCE_USER:
-        who = f"by {source_name or 'a user'}"
-        if source.service:
-            who += f" via {source.service}"
-    elif source.source in (SOURCE_AUTOMATION, SOURCE_SCRIPT):
-        who = f"by {source.source} '{source_name or source.source_entity_id or 'unknown'}'"
-    elif source.source == SOURCE_SERVICE:
-        who = f"by a {source.service} service call"
-    else:
-        who = "outside Home Assistant (device or app)"
+    who = describe_source(source, source_name)
     wanted = describe(expected)
     got = describe(observed)
     if got != ["off"] and wanted != ["off"]:

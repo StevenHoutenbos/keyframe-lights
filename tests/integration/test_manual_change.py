@@ -171,13 +171,21 @@ async def test_our_new_command_cancels_pending_confirmation(hass, config_entry, 
 
 
 async def test_changes_while_group_is_off_are_ignored(hass, config_entry, lights, hass_storage, noon) -> None:
+    """Changes to a light that is on while the group is off (here: power came back
+    after the Group Light was switched off) are not Manual Changes. Switching a light
+    on while the group is off switches the group on (test_switch_on.py)."""
     runtime = await start(hass, config_entry, hass_storage, HoldPolicy.ENFORCE)
+    lights["light.a"].set_available(False)
+    await hass.async_block_till_done()
     await hass.services.async_call("light", "turn_off", {"entity_id": GROUP_LIGHT}, blocking=True)
     await hass.async_block_till_done()
     await settle(hass, noon)
+    lights["light.a"].set_available(True)  # back on, at 80 %
+    await hass.async_block_till_done()
     lights["light.a"].external(brightness=255)
     await hass.async_block_till_done()
     assert brightness_pct(hass, "light.a") == 100
+    assert hass.states.get(GROUP_LIGHT).state == "off"
     assert hold(runtime) == {"group": False, "lights": []}
 
 
