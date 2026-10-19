@@ -49,6 +49,7 @@ def async_register_commands(hass: HomeAssistant) -> None:
         ws_evaluate,
         ws_capture,
         ws_status_subscribe,
+        ws_hold_release,
         ws_preview_play,
         ws_preview_scene,
         ws_preview_stop,
@@ -324,6 +325,37 @@ def ws_status_subscribe(
     connection.subscriptions[msg["id"]] = runtime.async_subscribe_status(forward_status)
     connection.send_result(msg["id"])
     forward_status()
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "keyframe_lights/hold/release",
+        vol.Required("group_id"): str,
+        vol.Optional("entity_id"): str,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_hold_release(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """End the group's Manual Hold (or only entity_id's); the Timeline takes control."""
+    if (runtime := _get_runtime(hass, connection, msg)) is None:
+        return
+    group = runtime.config.groups.get(msg["group_id"])
+    if group is None:
+        connection.send_error(
+            msg["id"], websocket_api.ERR_NOT_FOUND, f"Unknown Light Group {msg['group_id']}"
+        )
+        return
+    entity_id = msg.get("entity_id")
+    if entity_id is not None and entity_id not in group.lights:
+        connection.send_error(
+            msg["id"], websocket_api.ERR_NOT_FOUND, f"{entity_id} is not in Light Group {group.id}"
+        )
+        return
+    await runtime.async_release_hold(group.id, entity_id)
+    connection.send_result(msg["id"], {})
 
 
 # --- preview on lights ------------------------------------------------------
