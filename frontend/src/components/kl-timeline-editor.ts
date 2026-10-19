@@ -128,6 +128,13 @@ export class KlTimelineEditor extends LitElement {
     fire<SelectionDetail>(this, "selection-changed", detail);
   }
 
+  /** Jump to the Scenes tab with this keyframe's Scene selected. */
+  private _openKeyframeScene(keyframeId: string) {
+    const keyframe = this._timeline?.keyframes.find((k) => k.id === keyframeId);
+    if (!keyframe || !this.group.scenes[keyframe.scene_id]) return;
+    this._select({ tab: "scenes", sceneId: keyframe.scene_id });
+  }
+
   // --- evaluation --------------------------------------------------------------------
 
   protected override willUpdate(changed: PropertyValues<this>) {
@@ -533,6 +540,7 @@ export class KlTimelineEditor extends LitElement {
           @move-keyframe=${this._onMove}
           @cursor=${(e: CustomEvent<number>) => (this._cursor = e.detail)}
           @add-keyframe-at=${(e: CustomEvent<number>) => this._addClock(e.detail)}
+          @open-keyframe-scene=${(e: CustomEvent<string>) => this._openKeyframeScene(e.detail)}
         ></kl-timeline-track>
 
         <div class="row">
@@ -549,7 +557,7 @@ export class KlTimelineEditor extends LitElement {
             : nothing}
           <span class="spacer"></span>
           <span class="small muted">
-            ${this._evaluating ? "Updating preview…" : this.narrow ? "" : "Drag Clock Keyframes · double-click to add · click the strips to inspect"}
+            ${this._evaluating ? "Updating preview…" : this.narrow ? "" : "Drag Clock Keyframes · double-click the track to add · double-click a keyframe to edit its Scene · click the strips to inspect"}
           </span>
         </div>
         ${this._evalError

@@ -154,6 +154,12 @@ export class KlTimelineTrack extends LitElement {
     fire<MoveDetail>(this, "move-keyframe", { keyframeId: kf.id, minute, final: true });
   }
 
+  /** Double-clicking a keyframe opens its Scene in the Scenes tab. */
+  private _onMarkerDblClick(ev: MouseEvent, kf: Keyframe) {
+    ev.stopPropagation();
+    fire(this, "open-keyframe-scene", kf.id);
+  }
+
   private _onTrackClick(ev: MouseEvent) {
     if ((ev.target as HTMLElement).closest(".marker")) return;
     fire(this, "cursor", Math.round(this._minuteAt(ev.clientX)));
@@ -256,12 +262,13 @@ export class KlTimelineTrack extends LitElement {
       aria-valuemax=${kf.kind === "clock" ? MINUTES_PER_DAY - 1 : nothing}
       aria-valuenow=${kf.kind === "clock" ? minute : nothing}
       aria-valuetext=${kf.kind === "clock" ? `${timeText}, ${scene}` : nothing}
-      title=${`${scene} — ${kf.kind === "clock" ? timeText : `${anchor} → ${timeText}`}${info?.pinned ? " (pinned)" : ""}`}
+      title=${`${scene} — ${kf.kind === "clock" ? timeText : `${anchor} → ${timeText}`}${info?.pinned ? " (pinned)" : ""} · double-click to edit the Scene`}
       @pointerdown=${(e: PointerEvent) => this._onMarkerDown(e, kf)}
       @pointermove=${this._onMarkerMove}
       @pointerup=${this._onMarkerUp}
       @pointercancel=${this._onMarkerUp}
       @keydown=${(e: KeyboardEvent) => this._onMarkerKey(e, kf)}
+      @dblclick=${(e: MouseEvent) => this._onMarkerDblClick(e, kf)}
       @focus=${() => !selected && fire(this, "select-keyframe", kf.id)}
     >
       <span class="stem"></span>
