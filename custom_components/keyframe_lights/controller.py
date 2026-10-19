@@ -102,10 +102,25 @@ def transition_start(segment: Segment) -> datetime:
     return segment.previous.at
 
 
+def _full_value(setting: LightSetting) -> LightSetting:
+    """rgb_color scaled so its brightest channel is 255. Brightness is separate, so HA
+    reports rgb derived from xy/hs at full value: sent 251, 136, 57, a Hue bulb reports
+    255, 140, 60. Only the hue and saturation of rgb_color mean anything."""
+    rgb = setting.rgb_color
+    if rgb is None or max(rgb) in (0, 255):
+        return setting
+    scale = 255 / max(rgb)
+    return replace(setting, rgb_color=tuple(round(c * scale) for c in rgb))
+
+
 def _as_reported(setting: LightSetting) -> LightSetting:
     """What a light reports after being sent `setting`: HA stores brightness in 255
-    steps, which at the low end is more than the visibility threshold."""
-    if not setting.on or setting.brightness is None:
+    steps, which at the low end is more than the visibility threshold, and rgb at full
+    value."""
+    if not setting.on:
+        return setting
+    setting = _full_value(setting)
+    if setting.brightness is None:
         return setting
     level = max(1, round(setting.brightness * 255 / 100))
     return replace(setting, brightness=level / 255 * 100)
@@ -880,7 +895,8 @@ class GroupController:
             # sent it counts.
             start = self._flight_from.get(eid, last)
             return bool(observed.on) not in {bool(start.on), bool(last.on)}
-        return throttle.is_visible_change(_as_reported(last), observed)
+        # Lights in rgb mode report rgb as sent, not at full value: compare both at full value.
+        return throttle.is_visible_change(_as_reported(last), _full_value(observed))
 
     def _in_flight(self, eid: str) -> bool:
         until = self._in_flight_until.get(eid)
