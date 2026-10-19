@@ -169,10 +169,19 @@ LIGHT_GROUP = vol.Schema(
 )
 
 
-def group_problem(data: Any) -> str | None:
-    """Why `data` is not a well-formed Light Group, or None."""
+def _problem(schema: vol.Schema, data: Any) -> str | None:
     try:
-        LIGHT_GROUP(data)
+        schema(data)
     except vol.Invalid as err:
         return humanize_error(data, err)
     return None
+
+
+def group_problem(data: Any) -> str | None:
+    """Why `data` is not a well-formed Light Group, or None."""
+    return _problem(LIGHT_GROUP, data)
+
+
+def scene_problem(data: Any) -> str | None:
+    """Why `data` is not a well-formed Scene, or None."""
+    return _problem(SCENE, data)

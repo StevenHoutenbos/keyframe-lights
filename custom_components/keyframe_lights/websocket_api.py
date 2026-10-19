@@ -17,8 +17,8 @@ from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN
 from .engine import color, evaluate, scene, solar, timeline
-from .engine.model import Capabilities, KeyframeKind, LightGroup, Location, Segment
-from .schema import group_problem
+from .engine.model import Capabilities, KeyframeKind, LightGroup, Location, Scene, Segment
+from .schema import group_problem, scene_problem
 
 if TYPE_CHECKING:
     from .runtime import KeyframeLightsRuntime
@@ -30,6 +30,8 @@ ERR_EVALUATION_FAILED = "evaluation_failed"
 
 MINUTES_PER_DAY = 24 * 60
 DEFAULT_STEP_MINUTES = 5
+DEFAULT_PREVIEW_START_MINUTE = 240  # 04:00
+DEFAULT_PREVIEW_DURATION_S = 60.0
 
 # Exceptions LightGroup.from_dict raises on a malformed payload.
 _PARSE_ERRORS = (KeyError, ValueError, TypeError, AttributeError)
@@ -47,6 +49,9 @@ def async_register_commands(hass: HomeAssistant) -> None:
         ws_evaluate,
         ws_capture,
         ws_status_subscribe,
+        ws_preview_play,
+        ws_preview_scene,
+        ws_preview_stop,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -319,3 +324,128 @@ def ws_status_subscribe(
     connection.subscriptions[msg["id"]] = runtime.async_subscribe_status(forward_status)
     connection.send_result(msg["id"])
     forward_status()
+
+
+# --- preview on lights ------------------------------------------------------
+
+
+def _parse_scene(connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> Scene | None:
+    if (problem := scene_problem(msg["scene"])) is not None:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, f"Invalid Scene: {problem}")
+        return None
+    try:
+        return Scene.from_dict(msg["scene"])
+    except _PARSE_ERRORS as err:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, f"Invalid Scene: {err!r}")
+        return None
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "keyframe_lights/preview/play",
+        vol.Required("group"): dict,
+        vol.Required("timeline_id"): str,
+        vol.Required("date"): cv.date,
+        vol.Optional("start_minute", default=DEFAULT_PREVIEW_START_MINUTE): vol.All(
+            vol.Coerce(int), vol.Range(min=0, max=MINUTES_PER_DAY - 1)
+        ),
+        vol.Optional("duration_s", default=DEFAULT_PREVIEW_DURATION_S): vol.All(
+            vol.Coerce(float), vol.Range(min=1, max=MINUTES_PER_DAY * 60)
+        ),
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_preview_play(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Subscription: play a draft Light Group's Timeline on its real lights, 24 h of
+    wall-clock time from start_minute compressed into duration_s."""
+    if (runtime := _get_runtime(hass, connection, msg)) is None:
+        return
+    if (group := _parse_group(connection, msg)) is None:
+        return
+    if msg["timeline_id"] not in group.timelines:
+        connection.send_error(
+            msg["id"], websocket_api.ERR_NOT_FOUND, f"Unknown Timeline {msg['timeline_id']}"
+        )
+        return
+    msg_id = msg["id"]
+    subscribed = True
+
+    @callback
+    def forward(event: dict[str, Any]) -> None:
+        if subscribed:
+            connection.send_message(websocket_api.event_message(msg_id, event))
+
+    try:
+        token = runtime.preview.async_play(
+            group,
+            msg["timeline_id"],
+            msg["date"],
+            msg["start_minute"],
+            msg["duration_s"],
+            forward,
+            owner=connection,
+        )
+    except _PARSE_ERRORS as err:
+        _LOGGER.debug("Previewing draft Light Group %s failed", group.id, exc_info=True)
+        connection.send_error(msg_id, ERR_EVALUATION_FAILED, f"Cannot preview this Timeline: {err!r}")
+        return
+
+    @callback
+    def unsubscribe() -> None:
+        nonlocal subscribed
+        subscribed = False
+        hass.async_create_task(runtime.preview.async_stop(group.id, token=token))
+
+    connection.subscriptions[msg_id] = unsubscribe
+    connection.send_result(msg_id)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "keyframe_lights/preview/scene",
+        vol.Required("group"): dict,
+        vol.Required("scene"): dict,
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_preview_scene(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Show a (draft) Scene on the group's lights; repeat to update. Ends after
+    2 minutes without a call, on preview/stop, or when this connection closes."""
+    if (runtime := _get_runtime(hass, connection, msg)) is None:
+        return
+    if (group := _parse_group(connection, msg)) is None:
+        return
+    if (draft_scene := _parse_scene(connection, msg)) is None:
+        return
+    runtime.preview.async_show_scene(group, draft_scene, owner=connection)
+    group_id = group.id
+
+    @callback
+    def connection_closed() -> None:
+        hass.async_create_task(runtime.preview.async_stop(group_id, owner=connection))
+
+    # Not a subscription: HA calls every entry when the connection closes, which
+    # ends this connection's Scene Preview.
+    connection.subscriptions[(DOMAIN, "preview/scene", group_id)] = connection_closed
+    connection.send_result(msg["id"], {})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "keyframe_lights/preview/stop", vol.Required("group_id"): str}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_preview_stop(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """End the group's Preview (no-op when none is running)."""
+    if (runtime := _get_runtime(hass, connection, msg)) is None:
+        return
+    await runtime.preview.async_stop(msg["group_id"])
+    connection.send_result(msg["id"], {})
