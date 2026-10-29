@@ -189,6 +189,7 @@ class KeyframeLightsRuntime:
     def status(self) -> dict[str, dict[str, Any]]:
         """group_id -> {is_on, paused, dimmer_position, displayed_brightness,
         manual_hold: {group: bool, lights: [entity_id]}, active_timeline_id,
+        selected_timeline_id (None = Automatic),
         previous_keyframe_id, next_keyframe_id, previewing,
         hold_cause: ManualChangeRecord | None, held_light_causes: {entity_id: ManualChangeRecord},
         manual_changes: [ManualChangeRecord] (last 10, newest first)}."""
@@ -198,6 +199,13 @@ class KeyframeLightsRuntime:
         """End a Light Group's Manual Hold, or only that light's; the Timeline takes control.
         Raises KeyError for an unknown group."""
         await self.controllers[group_id].async_release_hold(entity_id)
+
+    async def async_select_timeline(
+        self, group_id: str, timeline_id: str | None, turn_on: bool = False
+    ) -> None:
+        """Select a Timeline of a Light Group (None = Automatic). Raises KeyError for an
+        unknown group or Timeline."""
+        await self.controllers[group_id].async_select_timeline(timeline_id, turn_on=turn_on)
 
     def is_own_context(self, context: Context | None) -> bool:
         """True for Contexts of commands Keyframe Lights itself sent (or a Preview's)."""

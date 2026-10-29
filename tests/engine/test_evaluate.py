@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from engine import evaluate, timeline
@@ -158,15 +158,13 @@ def test_frame_with_missing_scene_holds_the_other():
 def test_evaluate_group_uses_segment_at(monkeypatch):
     calls = []
 
-    def fake_segment_at(group, now, location, override_id=None, override_day=None):
-        calls.append((group.id, now, location, override_id, override_day))
+    def fake_segment_at(group, now, location, override_id=None):
+        calls.append((group.id, now, location, override_id))
         return BLEND
 
     monkeypatch.setattr(timeline, "segment_at", fake_segment_at)
-    frame = evaluate.evaluate_group(
-        GROUP, _at(21), LOCATION, {"light.a": FULL}, override_id="weekend", override_day=date(2026, 10, 19)
-    )
-    assert calls == [("living", _at(21), LOCATION, "weekend", date(2026, 10, 19))]
+    frame = evaluate.evaluate_group(GROUP, _at(21), LOCATION, {"light.a": FULL}, override_id="weekend")
+    assert calls == [("living", _at(21), LOCATION, "weekend")]
     assert frame == evaluate.frame_for_segment(GROUP, BLEND, _at(21), {"light.a": FULL})
 
 

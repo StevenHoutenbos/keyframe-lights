@@ -258,31 +258,26 @@ def test_segment_accepts_now_in_another_time_zone():
     assert seg.next.keyframe.id == "we_morning"
 
 
-def test_override_applies_only_on_its_day():
+def test_selected_timeline_applies_on_every_day():
     g = group(WEEKDAY_TL, WEEKEND_TL, PARTY_TL)
-    seg = segment_at(g, local(FRIDAY, "21:00"), AMSTERDAM, "party", FRIDAY)
-    assert (seg.previous.keyframe.id, seg.next.keyframe.id) == ("p_evening", "p_late")
+    for day in (FRIDAY, SATURDAY, date(2026, 10, 30)):
+        seg = segment_at(g, local(day, "21:00"), AMSTERDAM, "party")
+        assert (seg.previous.keyframe.id, seg.next.keyframe.id) == ("p_evening", "p_late")
 
-    # After midnight Saturday's own Timeline is back, coming from the override's last keyframe.
-    seg = segment_at(g, local(SATURDAY, "02:00"), AMSTERDAM, "party", FRIDAY)
+
+def test_selected_timeline_carries_across_midnight():
+    g = group(WEEKDAY_TL, WEEKEND_TL, PARTY_TL)
+    seg = segment_at(g, local(SATURDAY, "02:00"), AMSTERDAM, "party")
     assert seg.previous.keyframe.id == "p_late"
     assert seg.previous.timeline_id == "party"
-    assert seg.next.keyframe.id == "we_morning"
-
-    # The evening before, the next keyframe is already the override's first one...
-    seg = segment_at(g, local(date(2026, 10, 22), "23:00"), AMSTERDAM, "party", FRIDAY)
-    assert (seg.previous.keyframe.id, seg.next.keyframe.id) == ("wd_night", "p_evening")
-    assert seg.next.at == local(FRIDAY, "20:00")
-
-    # ...but on other days the override has no effect.
-    seg = segment_at(g, local(date(2026, 10, 30), "21:00"), AMSTERDAM, "party", FRIDAY)
-    assert (seg.previous.keyframe.id, seg.next.keyframe.id) == ("wd_morning", "wd_night")
+    assert seg.previous.at == local(FRIDAY, "23:55")
+    assert seg.next.keyframe.id == "p_evening"
 
 
-def test_override_without_a_day_applies_to_today():
-    g = group(WEEKDAY_TL, WEEKEND_TL, PARTY_TL)
-    seg = segment_at(g, local(FRIDAY, "21:00"), AMSTERDAM, "party")
-    assert seg.previous.keyframe.id == "p_evening"
+def test_unknown_selected_timeline_falls_back_to_the_weekday_one():
+    g = group(WEEKDAY_TL, WEEKEND_TL)
+    seg = segment_at(g, local(FRIDAY, "21:00"), AMSTERDAM, "deleted")
+    assert seg.previous.timeline_id == "weekday"
 
 
 def test_days_without_keyframes_are_skipped():

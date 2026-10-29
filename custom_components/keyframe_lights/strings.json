@@ -15,12 +15,38 @@
       "timeline_pause": {
         "name": "Timeline"
       }
+    },
+    "select": {
+      "timeline_selection": {
+        "name": "Timeline selection"
+      }
     }
   },
   "issues": {
     "timeline_overlap": {
       "title": "Timeline of {group} needs fixing",
       "description": "Since the home location changed, keyframes of the Light Group {group} no longer fit their Timeline:\n\n{details}\n\nUntil you fix the Timeline in the Keyframe Lights panel, the affected Solar Keyframes are pinned next to their neighbours so the keyframe order is kept."
+    }
+  },
+  "services": {
+    "select_timeline": {
+      "name": "Select Timeline",
+      "description": "Selects the Timeline that drives the Light Group until Automatic is chosen again. The lights crossfade into it, Manual Holds end and the dimmer resets. A group that is off stays off unless Turn on is set.",
+      "fields": {
+        "timeline": {
+          "name": "Timeline",
+          "description": "Name of the Timeline, or Automatic (or leave empty) to follow the weekday assignment."
+        },
+        "turn_on": {
+          "name": "Turn on",
+          "description": "Also switch the Light Group on."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "unknown_timeline": {
+      "message": "Light Group {group} has no Timeline {timeline}."
     }
   }
 }

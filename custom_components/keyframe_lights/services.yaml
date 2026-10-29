@@ -1,0 +1,16 @@
+select_timeline:
+  target:
+    entity:
+      integration: keyframe_lights
+      domain: select
+  fields:
+    timeline:
+      required: false
+      example: "Standby"
+      selector:
+        text:
+    turn_on:
+      required: false
+      default: false
+      selector:
+        boolean:

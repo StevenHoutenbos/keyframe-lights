@@ -34,7 +34,7 @@ _WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Satur
 
 
 def active_timeline(group: LightGroup, day: date, override_id: str | None = None) -> Timeline | None:
-    """The Timeline assigned to day's weekday, or `override_id` when given and present."""
+    """The Timeline assigned to day's weekday, or the selected `override_id` when given and present."""
     if override_id is not None and override_id in group.timelines:
         return group.timelines[override_id]
     weekday = day.weekday()
@@ -113,9 +113,9 @@ def resolve_keyframes(timeline: Timeline, day: date, location: Location) -> list
 
 
 def _day_keyframes(
-    group: LightGroup, day: date, location: Location, override_id: str | None, override_day: date
+    group: LightGroup, day: date, location: Location, override_id: str | None
 ) -> list[ResolvedKeyframe]:
-    timeline = active_timeline(group, day, override_id if day == override_day else None)
+    timeline = active_timeline(group, day, override_id)
     return [] if timeline is None else resolve_keyframes(timeline, day, location)
 
 
@@ -124,26 +124,23 @@ def segment_at(
     now: datetime,
     location: Location,
     override_id: str | None = None,
-    override_day: date | None = None,
 ) -> Segment | None:
     """The Segment containing `now` (tz-aware). Looks at yesterday's/tomorrow's Active
-    Timelines so Transitions cross midnight. `override_id` applies only to
-    `override_day` (the day it was selected). None if the group has no keyframes.
+    Timelines so Transitions cross midnight. A selected Timeline (`override_id`, when
+    it exists in the group) is the Active Timeline on every day. None if the group has
+    no keyframes.
 
-    override_day defaults to today when override_id is given without it. Days without
-    keyframes are skipped, looking up to a week back/ahead.
+    Days without keyframes are skipped, looking up to a week back/ahead.
     """
     tz = ZoneInfo(location.time_zone)
     wall_now = now.astimezone(tz).replace(tzinfo=None)
     today = wall_now.date()
-    if override_day is None:
-        override_day = today
 
     def wall(resolved: ResolvedKeyframe) -> datetime:
         return resolved.at.replace(tzinfo=None)
 
     def keyframes_on(offset: int) -> list[ResolvedKeyframe]:
-        return _day_keyframes(group, today + timedelta(days=offset), location, override_id, override_day)
+        return _day_keyframes(group, today + timedelta(days=offset), location, override_id)
 
     todays = keyframes_on(0)
     earlier = [k for k in todays if wall(k) <= wall_now]
