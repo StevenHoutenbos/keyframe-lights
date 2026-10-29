@@ -236,6 +236,8 @@ export interface GroupStatus {
   displayed_brightness: number | null;
   manual_hold: { group: boolean; lights: string[] };
   active_timeline_id: string | null;
+  /** The Timeline selected as the Active Timeline until cleared; null or missing = Automatic (weekday assignment). */
+  selected_timeline_id?: string | null;
   previous_keyframe_id: string | null;
   next_keyframe_id: string | null;
   previewing: boolean;

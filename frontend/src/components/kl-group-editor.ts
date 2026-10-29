@@ -10,6 +10,7 @@ import "./kl-group-settings";
 import "./kl-hold-banner";
 import "./kl-scene-library";
 import "./kl-timeline-editor";
+import "./kl-timeline-switcher";
 
 export type EditorTab = "settings" | "scenes" | "timelines";
 
@@ -109,6 +110,14 @@ export class KlGroupEditor extends LitElement {
             .lights=${this.lights}
             .timeZone=${this.location?.time_zone}
           ></kl-hold-banner>`}
+      ${this.isNew
+        ? nothing
+        : html`<kl-timeline-switcher
+            .group=${this.group}
+            .savedConfig=${this.savedConfig}
+            .status=${this.status}
+            .timeZone=${this.location?.time_zone}
+          ></kl-timeline-switcher>`}
       ${this.issues.length
         ? html`<section class="card summary ${errors.length ? "has-errors" : ""}">
             <button class="summary-head" aria-expanded=${this._issuesOpen} @click=${() => (this._issuesOpen = !this._issuesOpen)}>
