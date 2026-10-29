@@ -16,6 +16,7 @@ import {
   fetchConfig,
   fetchLights,
   releaseHold,
+  selectTimeline,
   saveGroup,
   subscribeStatus,
   validateGroup,
@@ -23,6 +24,7 @@ import {
 import { newGroup } from "./defaults";
 import { icon, mdiArrowLeft, mdiHomeOutline, mdiMenu } from "./icons";
 import type { ReleaseHoldDetail } from "./manual-change";
+import type { SelectTimelineDetail } from "./timeline-selection";
 import { sharedStyles } from "./styles";
 import type {
   Config,
@@ -91,6 +93,10 @@ export class KeyframeLightsPanel extends LitElement {
     this.addEventListener("kl-confirm", (ev) => this._onConfirmRequest(ev as CustomEvent<ConfirmRequest>));
     this.addEventListener("kl-toast", (ev) => this._showToast((ev as CustomEvent<ToastDetail>).detail));
     this.addEventListener("kl-release-hold", (ev) => void this._releaseHold(ev as CustomEvent<ReleaseHoldDetail>));
+    this.addEventListener(
+      "kl-select-timeline",
+      (ev) => void this._selectTimeline(ev as CustomEvent<SelectTimelineDetail>),
+    );
   }
 
   override connectedCallback() {
@@ -189,6 +195,35 @@ export class KeyframeLightsPanel extends LitElement {
       }
     } finally {
       if (seq === this._validateSeq) this._validating = false;
+    }
+  }
+
+  private async _selectTimeline(ev: CustomEvent<SelectTimelineDetail>) {
+    ev.stopPropagation();
+    const { groupId, timelineId, turnOn } = ev.detail;
+    if (!this.hass) return;
+    const group = this._config?.groups[groupId];
+    const name = group?.name ?? "the Light Group";
+    try {
+      await selectTimeline(this.hass, groupId, timelineId, turnOn);
+      const timeline = timelineId ? group?.timelines[timelineId] : undefined;
+      this._showToast({
+        message: timelineId
+          ? `${name}: “${timeline?.name || "Unnamed Timeline"}” selected`
+          : `${name}: back to Automatic (weekday Timelines)`,
+        kind: "info",
+      });
+    } catch (err) {
+      const code = errorCode(err);
+      this._showToast({
+        message:
+          code === "not_found"
+            ? "That Timeline is not saved (any more). Save the Light Group and try again."
+            : code === "unknown_command"
+              ? "Selecting a Timeline needs a newer Keyframe Lights. Update the integration and restart Home Assistant."
+              : `Selecting the Timeline failed: ${errorMessage(err)}`,
+        kind: "error",
+      });
     }
   }
 

@@ -66,6 +66,9 @@ export class KlGroupsView extends LitElement {
                     : heldLights.length
                       ? html`<span class="badge warn">Manual Hold · ${heldLights.length} light${heldLights.length === 1 ? "" : "s"}</span>`
                       : nothing}
+                  ${status.selected_timeline_id && group.timelines[status.selected_timeline_id]
+                    ? html`<span class="badge primary" title="Selected until Automatic is chosen">${group.timelines[status.selected_timeline_id].name || "Unnamed Timeline"} selected</span>`
+                    : nothing}
                   ${status.previewing ? html`<span class="badge primary">Preview</span>` : nothing}
                 `
               : html`<span class="badge">No status</span>`}
