@@ -50,6 +50,7 @@ def async_register_commands(hass: HomeAssistant) -> None:
         ws_capture,
         ws_status_subscribe,
         ws_hold_release,
+        ws_timeline_select,
         ws_preview_play,
         ws_preview_scene,
         ws_preview_stop,
@@ -232,7 +233,7 @@ def _evaluate_day(
         now = _local_moment(day, minute, tz)
         # Segments are contiguous: only look up a new one once `now` leaves the current one.
         if segment is None or not (segment.previous.at <= now < segment.next.at):
-            segment = timeline.segment_at(group, now, location, override_id=timeline_id, override_day=day)
+            segment = timeline.segment_at(group, now, location, override_id=timeline_id)
         lights: dict[str, Any] = {}
         if segment is not None:
             frame = evaluate.frame_for_segment(group, segment, now, capabilities)
@@ -355,6 +356,38 @@ async def ws_hold_release(
         )
         return
     await runtime.async_release_hold(group.id, entity_id)
+    connection.send_result(msg["id"], {})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "keyframe_lights/timeline/select",
+        vol.Required("group_id"): str,
+        vol.Required("timeline_id"): vol.Any(str, None),
+        vol.Optional("turn_on", default=False): bool,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_timeline_select(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Select a Timeline as the Active Timeline until cleared (timeline_id null = Automatic)."""
+    if (runtime := _get_runtime(hass, connection, msg)) is None:
+        return
+    group = runtime.config.groups.get(msg["group_id"])
+    if group is None:
+        connection.send_error(
+            msg["id"], websocket_api.ERR_NOT_FOUND, f"Unknown Light Group {msg['group_id']}"
+        )
+        return
+    timeline_id = msg["timeline_id"]
+    if timeline_id is not None and timeline_id not in group.timelines:
+        connection.send_error(
+            msg["id"], websocket_api.ERR_NOT_FOUND, f"Light Group {group.id} has no Timeline {timeline_id}"
+        )
+        return
+    await runtime.async_select_timeline(group.id, timeline_id, msg["turn_on"])
     connection.send_result(msg["id"], {})
 
 

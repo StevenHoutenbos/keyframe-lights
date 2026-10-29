@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 
 from . import timeline
 from .blend import blend_settings
@@ -58,10 +58,9 @@ def evaluate_group(
     location: Location,
     capabilities: dict[str, Capabilities],
     override_id: str | None = None,
-    override_day: date | None = None,
 ) -> Frame | None:
     """timeline.segment_at + frame_for_segment. None when the group has no keyframes."""
-    segment = timeline.segment_at(group, now, location, override_id=override_id, override_day=override_day)
+    segment = timeline.segment_at(group, now, location, override_id=override_id)
     if segment is None:
         return None
     return frame_for_segment(group, segment, now, capabilities)

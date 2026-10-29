@@ -364,8 +364,8 @@ def fake_engine(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
         calls["yearly_span"].append((spec, year))
         return (16 * 60 + 29.6, 22 * 60 + 5.2)
 
-    def segment_at(group, now, location, override_id=None, override_day=None):
-        calls["segment_at"].append((now, override_id, override_day))
+    def segment_at(group, now, location, override_id=None):
+        calls["segment_at"].append((now, override_id))
         day = now.date()
         morning, evening = (
             ResolvedKeyframe(k, override_id, at(day, *hm))
@@ -435,9 +435,9 @@ async def test_evaluate(client, fake_engine) -> None:
             for e in ("light.lamp", "light.spot")
         },
     }
-    # Every sample is evaluated as that day with the requested Timeline, but segments are reused.
+    # Every sample is evaluated with the requested Timeline, but segments are reused.
     assert len(fake_engine["segment_at"]) == 3
-    assert {(o, d.isoformat()) for _, o, d in fake_engine["segment_at"]} == {("weekday", "2026-06-21")}
+    assert {o for _, o in fake_engine["segment_at"]} == {"weekday"}
     assert fake_engine["yearly_span"] == [(EVENING.sun, 2026)]
 
 

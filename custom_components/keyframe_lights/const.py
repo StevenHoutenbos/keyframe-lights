@@ -11,7 +11,9 @@ PANEL_COMPONENT_NAME = "keyframe-lights-panel"
 PANEL_STATIC_URL = f"/{DOMAIN}_static"
 PANEL_JS_FILENAME = "keyframe-lights-panel.js"
 
-PLATFORMS = ["light", "switch"]
+PLATFORMS = ["light", "select", "switch"]
+
+SERVICE_SELECT_TIMELINE = "select_timeline"
 
 # Dispatcher signals; payload: group_id. Sent when a Light Group is saved for the
 # first time (entities must be created) or deleted (entities must go).

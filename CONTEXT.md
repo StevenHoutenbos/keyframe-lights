@@ -19,7 +19,7 @@ A per-Light-Group choice of how to react to a Manual Change: **Enforce** (put th
 _Avoid_: Override mode
 
 **Manual Hold**:
-The state of a light, or a whole Light Group, that the Timeline has stopped driving because of a Manual Change. Ends at the next Dimmer Reset, any adjustment of the Group Light, or a held light being switched on from outside while the Timeline has it on; the Timeline then takes control again.
+The state of a light, or a whole Light Group, that the Timeline has stopped driving because of a Manual Change. Ends at the next Dimmer Reset, any adjustment of the Group Light, the selection of a Timeline (which also does a Dimmer Reset), or a held light being switched on from outside while the Timeline has it on; the Timeline then takes control again.
 _Avoid_: Override, manual control, pause
 
 **Scene**:
@@ -63,7 +63,7 @@ The ordered sequence of keyframes that drives one Light Group through a day. The
 _Avoid_: Schedule, program, profile
 
 **Active Timeline**:
-The Timeline driving a Light Group today: the one assigned to today's weekday, unless an automation has selected another for the rest of the day. Transitions cross midnight from one day's Timeline into the next.
+The Timeline driving a Light Group right now: the one assigned to today's weekday (Automatic), unless a Timeline has been selected, by a person or an automation. A selection stays until it is cleared by choosing Automatic again. On selecting a Timeline, the lights crossfade from their current values to its values for the present time. Transitions cross midnight from one day's Timeline into the next.
 _Avoid_: Current schedule, mode
 
 **Yearly Span**:
