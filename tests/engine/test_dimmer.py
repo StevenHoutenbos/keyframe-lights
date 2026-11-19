@@ -12,6 +12,7 @@ from engine.dimmer import (
 )
 from engine.model import (
     BoostColor,
+    Capabilities,
     DimmerState,
     Frame,
     Keyframe,
@@ -328,3 +329,37 @@ def test_boost_keeps_brightness_only_lights_colourless():
     group = LightGroup(id="g", name="G", boost_color=BoostColor.NEUTRAL_WHITE)
     boosted = apply_dimmer(frame(a=on(40)), DimmerState(0.5), group).lights["light.a"]
     assert boosted == on(70)
+
+
+# --- limited to what each light can show ---------------------------------------
+
+DIMMABLE = Capabilities(brightness=True)
+ON_OFF = Capabilities(brightness=False)
+CT_ONLY = Capabilities(brightness=True, color_temp=True, min_kelvin=2200, max_kelvin=3500)
+
+
+def test_boost_switching_on_a_brightness_only_light_gives_it_no_colour():
+    """An off light without colour support must not pick up the group's mean colour:
+    it would report no colour and look manually changed forever."""
+    f = frame(lamp=on(20, kelvin=2200), ceiling=OFF)
+    boosted = apply_dimmer(f, DimmerState(0.5), GROUP, {"light.ceiling": DIMMABLE}).lights
+    assert boosted["light.ceiling"] == on(50)
+    assert boosted["light.lamp"].color_temp_kelvin == 2200  # no capabilities given: unchanged
+
+
+def test_boost_toward_neutral_white_stays_in_the_lights_kelvin_range():
+    group = LightGroup(id="g", name="G", boost_color=BoostColor.NEUTRAL_WHITE)
+    boosted = apply_dimmer(frame(a=on(20, kelvin=2200)), DimmerState(1), group, {"light.a": CT_ONLY}).lights
+    assert boosted["light.a"] == on(100, kelvin=3500)
+
+
+def test_dimming_an_on_off_light_keeps_it_at_full_until_off():
+    f = frame(a=on(100))
+    caps = {"light.a": ON_OFF}
+    assert apply_dimmer(f, DimmerState(-0.5), GROUP, caps).lights["light.a"] == on(100)
+    assert apply_dimmer(f, DimmerState(-1), GROUP, caps).lights["light.a"].on is False
+
+
+def test_boosting_an_on_off_light_reports_full():
+    f = frame(a=OFF, b=on(40))
+    assert apply_dimmer(f, DimmerState(0.5), GROUP, {"light.a": ON_OFF}).lights["light.a"] == on(100)

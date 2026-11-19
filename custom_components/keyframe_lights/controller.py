@@ -644,14 +644,16 @@ class GroupController:
         if frame is None:
             return None
         segment = frame.segment
+        # The dimmer's result is limited to what each light can show, so what we send
+        # is what it reports back (otherwise: a false Manual Change).
+        caps = {eid: self._runtime.capabilities(eid) for eid in self.group.lights}
         if segment.next.keyframe.transition.kind == TransitionKind.FADE and (
             transition_start(segment) <= now < segment.next.at
         ):
-            caps = {eid: self._runtime.capabilities(eid) for eid in self.group.lights}
             end = evaluate.frame_for_segment(self.group, segment, segment.next.at, caps)
             remaining = (segment.next.at - now).total_seconds()
-            return dimmer_engine.apply_dimmer(end, self.dimmer, self.group), max(0.0, remaining), True
-        targets = dimmer_engine.apply_dimmer(frame, self.dimmer, self.group)
+            return dimmer_engine.apply_dimmer(end, self.dimmer, self.group, caps), max(0.0, remaining), True
+        targets = dimmer_engine.apply_dimmer(frame, self.dimmer, self.group, caps)
         return targets, float(self.group.update_interval_s), False
 
     def _update_lights(self, now: datetime) -> None:
