@@ -182,6 +182,16 @@ def test_colour_appearing_is_visible():
     assert is_visible_change(on(50), on(50, kelvin=2700))
 
 
+def test_colour_tolerance_widens_only_the_colour_threshold():
+    ct = on(50, kelvin=2700)
+    assert is_visible_change(ct, on(50, kelvin=kelvin_at_mired_offset(2700, 4)))
+    assert not is_visible_change(ct, on(50, kelvin=kelvin_at_mired_offset(2700, 4)), colour_tolerance=3)
+    assert is_visible_change(ct, on(50, kelvin=kelvin_at_mired_offset(2700, 10)), colour_tolerance=3)
+    brighter = on(brightness_at_lightness_offset(50, 1.5 * BRIGHTNESS_THRESHOLD), kelvin=2700)
+    assert is_visible_change(ct, brighter, colour_tolerance=3)
+    assert is_visible_change(on(50), ct, colour_tolerance=3)  # colour appearing
+
+
 # --- service_call -----------------------------------------------------------
 
 

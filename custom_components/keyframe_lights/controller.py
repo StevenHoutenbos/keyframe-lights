@@ -83,6 +83,9 @@ SETTLE_GRACE_S = 10.0
 # A deviating state report only becomes a Manual Change when the light still deviates
 # this long afterwards; passing intermediate or late reports don't.
 CONFIRM_S = 3.0
+# Bulbs don't reproduce a colour exactly (a Hue bulb settles a few thousandths off the xy
+# it was sent): a reported colour deviates only beyond this many visible thresholds.
+MANUAL_COLOUR_TOLERANCE = 3.0
 # How many of our own Context ids to remember.
 MAX_CONTEXTS = 512
 
@@ -965,7 +968,9 @@ class GroupController:
             start = self._flight_from.get(eid, last)
             return bool(observed.on) not in {bool(start.on), bool(last.on)}
         # Lights in rgb mode report rgb as sent, not at full value: compare both at full value.
-        return throttle.is_visible_change(_as_reported(last), _full_value(observed))
+        return throttle.is_visible_change(
+            _as_reported(last), _full_value(observed), colour_tolerance=MANUAL_COLOUR_TOLERANCE
+        )
 
     def _in_flight(self, eid: str) -> bool:
         until = self._in_flight_until.get(eid)

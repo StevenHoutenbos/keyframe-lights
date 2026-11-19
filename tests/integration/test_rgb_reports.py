@@ -1,8 +1,8 @@
 """Manual Change detection on colour bulbs that report rgb_color derived from xy (Hue).
 
 Home Assistant derives rgb_color from xy/hs at full value (brightness is separate), so a
-light sent rgb 251, 136, 57 reports about 255, 140, 60. That is the colour we sent, not
-a Manual Change.
+light sent rgb 251, 136, 57 reports about 255, 140, 60 (#48). And the bulb settles a few
+thousandths off the xy it was sent (#50). Neither is a Manual Change.
 """
 
 from __future__ import annotations
@@ -64,13 +64,13 @@ async def xy_light(hass: HomeAssistant) -> XyLight:
     return light
 
 
-def amber_group() -> LightGroup:
+def amber_group(brightness: float = 43, rgb: tuple[int, int, int] = (251, 136, 57)) -> LightGroup:
     return LightGroup(
         id="living",
         name="Living room",
         lights=("light.a",),
         hold_policy=HoldPolicy.HOLD_GROUP,
-        scenes={"amber": Scene(id="amber", name="Amber", default=LightSetting(on=True, brightness=43, rgb_color=(251, 136, 57)))},
+        scenes={"amber": Scene(id="amber", name="Amber", default=LightSetting(on=True, brightness=brightness, rgb_color=rgb))},
         timelines={
             "all": Timeline(
                 id="all",
@@ -82,8 +82,8 @@ def amber_group() -> LightGroup:
     )
 
 
-async def start(hass, config_entry, hass_storage, noon) -> Any:
-    hass_storage[STORAGE_KEY] = stored(amber_group())
+async def start(hass, config_entry, hass_storage, noon, group: LightGroup | None = None) -> Any:
+    hass_storage[STORAGE_KEY] = stored(group or amber_group())
     runtime = await setup_integration(hass, config_entry)
     await hass.services.async_call("light", "turn_on", {"entity_id": GROUP_LIGHT}, blocking=True)
     await hass.async_block_till_done()
@@ -101,6 +101,17 @@ async def test_full_value_rgb_report_is_not_a_manual_change(
     assert max(hass.states.get("light.a").attributes["rgb_color"]) == 255
     # The bridge reports one brightness step lower: a state change, but no visible one.
     xy_light.report(brightness=109)
+    await hass.async_block_till_done()
+    assert runtime.status()["living"]["manual_hold"]["group"] is False
+
+
+async def test_bulb_settling_slightly_off_the_sent_colour_is_not_a_manual_change(
+    hass, config_entry, xy_light, hass_storage, noon
+) -> None:
+    """Seen on a Hue bulb: sent xy 0.328, 0.146 (rgb 214, 65, 255), reported 0.328, 0.148."""
+    runtime = await start(hass, config_entry, hass_storage, noon, amber_group(97, (214, 65, 255)))
+    assert hass.states.get("light.a").attributes["xy_color"] == (0.328, 0.146)
+    xy_light.report(brightness=246, xy=(0.328, 0.148))
     await hass.async_block_till_done()
     assert runtime.status()["living"]["manual_hold"]["group"] is False
 
