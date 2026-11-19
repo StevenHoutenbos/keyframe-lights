@@ -94,6 +94,18 @@ export const releaseHold = (hass: HomeAssistant, groupId: string, entityId?: str
   });
 
 /**
+ * Select a Timeline as the Active Timeline until cleared (`timelineId` null = Automatic, the weekday
+ * assignment). The lights crossfade into it; with `turnOn` a Light Group that is off is switched on too.
+ */
+export const selectTimeline = (hass: HomeAssistant, groupId: string, timelineId: string | null, turnOn = false) =>
+  hass.connection.sendMessagePromise<Record<string, never>>({
+    type: `${P}/timeline/select`,
+    group_id: groupId,
+    timeline_id: timelineId,
+    turn_on: turnOn,
+  });
+
+/**
  * Error codes the backend uses (besides Home Assistant's own):
  * unauthorized, not_loaded, invalid_format, not_found, evaluation_failed.
  */

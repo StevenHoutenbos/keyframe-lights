@@ -39,6 +39,7 @@ import {
 } from "../util";
 import type { SelectionDetail } from "./kl-group-editor";
 import type { KeyframeChange } from "./kl-keyframe-inspector";
+import { deleteNote } from "../timeline-selection";
 import type { MoveDetail } from "./kl-timeline-track";
 
 import "./kl-keyframe-inspector";
@@ -341,9 +342,14 @@ export class KlTimelineEditor extends LitElement {
   private async _deleteTimeline(timeline: Timeline) {
     const ok = await askConfirm(this, {
       heading: `Delete Timeline “${timeline.name}”?`,
-      message: timeline.weekdays.length
-        ? `${timeline.weekdays.map((d) => WEEKDAYS_LONG[d]).join(", ")} will need another Timeline before you can save.`
-        : "It is not assigned to any day.",
+      message: [
+        timeline.weekdays.length
+          ? `${timeline.weekdays.map((d) => WEEKDAYS_LONG[d]).join(", ")} will need another Timeline before you can save.`
+          : "It is not assigned to any day.",
+        deleteNote(this.status, timeline.id),
+      ]
+        .filter(Boolean)
+        .join(" "),
       confirmLabel: "Delete",
       danger: true,
     });

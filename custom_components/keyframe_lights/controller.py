@@ -74,6 +74,8 @@ STAGGER_WINDOW_S = 1.0
 # Transition for commands that must take effect now (Group Light, Auto On, Enforce,
 # a light rejoining after being unavailable) unless a Fade dictates its own.
 IMMEDIATE_TRANSITION_S = 1.0
+# Crossfade into a Timeline that was just selected (or cleared back to Automatic).
+SELECT_TRANSITION_S = 4.0
 # After a command's transition should have finished, how long to keep treating
 # intermediate state reports as the light still catching up. Hue bridges report
 # intermediate and late states for several seconds.
@@ -139,6 +141,7 @@ class RestoreData:
     held_lights: list[str] = field(default_factory=list)
     last_auto_on: str | None = None
     last_arrival: str | None = None
+    selected_timeline_id: str | None = None  # None = Automatic (weekday assignment)
     # ManualChangeRecords (manual_change.py): what put the group / each light on hold,
     # and the most recent Manual Changes, newest first.
     hold_cause: dict[str, Any] | None = None
@@ -153,6 +156,7 @@ class RestoreData:
             "held_lights": list(self.held_lights),
             "last_auto_on": self.last_auto_on,
             "last_arrival": self.last_arrival,
+            "selected_timeline_id": self.selected_timeline_id,
             "hold_cause": self.hold_cause,
             "held_light_causes": dict(self.held_light_causes),
             "manual_changes": list(self.manual_changes),
@@ -167,6 +171,7 @@ class RestoreData:
             held_lights=list(data.get("held_lights", [])),
             last_auto_on=data.get("last_auto_on"),
             last_arrival=data.get("last_arrival"),
+            selected_timeline_id=data.get("selected_timeline_id"),
             hold_cause=data.get("hold_cause") if isinstance(data.get("hold_cause"), dict) else None,
             held_light_causes={
                 eid: record
@@ -204,8 +209,7 @@ class GroupController:
         self.held_light_causes: dict[str, dict[str, Any]] = {}  # ... behind held_lights
         self.manual_changes: list[dict[str, Any]] = []  # newest first
         self.frame: Frame | None = None
-        self.override_timeline_id: str | None = None  # v1.2 Active Timeline select
-        self.override_day = None
+        self.selected_timeline_id: str | None = None  # None = Automatic (weekday assignment)
         self._last_auto_on: str | None = None
         self._last_arrival: str | None = None
         self._previews = 0  # running Previews that cover this group's lights
@@ -249,6 +253,7 @@ class GroupController:
             self.manual_changes = list(data.manual_changes)
             self._last_auto_on = data.last_auto_on
             self._last_arrival = data.last_arrival
+            self.selected_timeline_id = data.selected_timeline_id
         if paused is not None:
             self.paused = paused
 
@@ -260,6 +265,7 @@ class GroupController:
             held_lights=sorted(self.held_lights),
             last_auto_on=self._last_auto_on,
             last_arrival=self._last_arrival,
+            selected_timeline_id=self.selected_timeline_id,
             hold_cause=self.hold_cause,
             held_light_causes=dict(self.held_light_causes),
             manual_changes=list(self.manual_changes),
@@ -272,6 +278,8 @@ class GroupController:
         if not self._restored:
             # A brand-new group starts in whatever state its lights are in.
             self.is_on = any(self._light_state(eid) == STATE_ON for eid in self.group.lights)
+        if self.selected_timeline_id not in (None, *self.group.timelines):
+            self.selected_timeline_id = None  # the selected Timeline was deleted while we were not running
         self._started = True
         self._subscribe()
         self._async_tick()
@@ -298,9 +306,13 @@ class GroupController:
         for eid in removed:
             self._forget_light(eid)
             self._release_light(eid)
+        dropped = self._drop_deleted_selection()
         if self._started:
             self._subscribe()
-            self._async_tick()
+            if dropped:
+                self._track(self._async_timeline_changed())
+            else:
+                self._async_tick()
         self._notify()
 
     def _subscribe(self) -> None:
@@ -360,6 +372,7 @@ class GroupController:
 
     def status(self) -> dict[str, Any]:
         return {
+            "selected_timeline_id": self.selected_timeline_id,
             "is_on": self.is_on,
             "paused": self.paused,
             "dimmer_position": self.dimmer.position,
@@ -392,7 +405,10 @@ class GroupController:
     # --- Group Light / Timeline Pause ----------------------------------------
 
     async def async_turn_on(
-        self, brightness_pct: float | None = None, transition: float | None = None, context: Context | None = None
+        self,
+        brightness_pct: float | None = None,
+        transition: float | None = None,
+        context: Context | None = None,
     ) -> None:
         """Group Light turned on or dimmed. Hands every light back to the Timeline."""
         now = dt_util.now()
@@ -424,6 +440,55 @@ class GroupController:
         self.paused = paused
         if not paused:
             self._async_tick(take_control=True)
+        self._notify()
+
+    # --- Timeline selection ------------------------------------------------------
+
+    async def async_select_timeline(
+        self, timeline_id: str | None, turn_on: bool = False, context: Context | None = None
+    ) -> None:
+        """Select a Timeline as the Active Timeline until cleared (None = Automatic, the
+        weekday assignment). Ends every Manual Hold and does a Dimmer Reset; the lights
+        crossfade into the new Timeline. A group that is off stays off unless `turn_on`.
+        Raises KeyError for a Timeline the group does not have."""
+        if timeline_id is not None and timeline_id not in self.group.timelines:
+            raise KeyError(timeline_id)
+        self.selected_timeline_id = timeline_id
+        self.dimmer = DimmerState()
+        self._release_holds()
+        if turn_on:
+            self.is_on = True
+        await self._async_timeline_changed(context, send=turn_on or not self.paused)
+
+    def _drop_deleted_selection(self) -> bool:
+        """The selected Timeline no longer exists: back to Automatic, as if cleared.
+        True when that happened."""
+        if self.selected_timeline_id in (None, *self.group.timelines):
+            return False
+        _LOGGER.info(
+            "Keyframe Lights: %s: selected Timeline %s was deleted, back to Automatic",
+            self.group.id,
+            self.selected_timeline_id,
+        )
+        self.selected_timeline_id = None
+        self.dimmer = DimmerState()
+        self._release_holds()
+        return True
+
+    async def _async_timeline_changed(self, context: Context | None = None, send: bool = True) -> None:
+        """The Active Timeline changed by selection: the keyframes already reached or
+        reached on the way (arrival, Auto On) are not events, then the lights crossfade."""
+        now = dt_util.now()
+        frame = self._evaluate(now)
+        if frame is not None:
+            segment = frame.segment
+            self._last_arrival = occurrence_key(segment.previous)
+            if segment.next.keyframe.auto_on and now >= transition_start(segment):
+                self._last_auto_on = occurrence_key(segment.next)
+            if send and self._started and self.is_on and not self.previewing:
+                await self._async_take_control(now, SELECT_TRANSITION_S, context=context)
+        if self._started:
+            self._async_tick()
         self._notify()
 
     # --- Preview (preview.py) ----------------------------------------------------
@@ -507,8 +572,7 @@ class GroupController:
                 now,
                 self._runtime.location,
                 caps,
-                self.override_timeline_id,
-                self.override_day,
+                self.selected_timeline_id,
             )
         except Exception:
             _LOGGER.exception("Evaluating Light Group %s failed", self.group.id)
@@ -883,7 +947,12 @@ class GroupController:
         source = self._runtime.origins.resolve(context)
         who = manual_change.describe_source(source, await self._async_source_name(source))
         _LOGGER.info(
-            "Keyframe Lights: %s switched %s: %s switched %s %s", self.group.name, on_off, new.name, on_off, who
+            "Keyframe Lights: %s switched %s: %s switched %s %s",
+            self.group.name,
+            on_off,
+            new.name,
+            on_off,
+            who,
         )
 
     async def _async_source_name(self, source: manual_change.Source) -> str | None:
@@ -932,7 +1001,11 @@ class GroupController:
             return
         in_flight = self._in_flight(eid)
         self._async_manual_change(eid)
-        self._track(self._async_record_manual_change(event.data["new_state"], event.context, last, observed, in_flight))
+        self._track(
+            self._async_record_manual_change(
+                event.data["new_state"], event.context, last, observed, in_flight
+            )
+        )
 
     @callback
     def _async_manual_change(self, eid: str) -> None:
