@@ -85,7 +85,10 @@ entity: light.living_room   # the Group Light
 It shows the group's brightness (drag to dim or boost) and what the Timeline is doing next, and has
 a **Timeline** picker. While the group is on Manual Hold or its Dimmer Level is off neutral, a
 **Reset** button appears; it ends the hold and resets the dimmer so the Timeline takes over again.
-The same is available to automations as `keyframe_lights.reset` on the Group Light. The card is
+While a Scene Override runs, the status line shows its Scene and the time left (`72% · Bright · 12 min
+left`), and the button reads **End** instead: it ends the override and restores the group as it was.
+The card only shows an override; starting one stays with automations. The same is available to
+automations as `keyframe_lights.reset` on the Group Light. The card is
 loaded by the integration itself; no dashboard resource is needed (reload the browser once after
 updating).
 
