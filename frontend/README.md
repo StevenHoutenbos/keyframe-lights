@@ -1,7 +1,8 @@
 # Keyframe Lights panel
 
 The sidebar panel of the Keyframe Lights integration: Lit 3 + TypeScript, bundled by Vite into a single ES module at
-`custom_components/keyframe_lights/frontend/keyframe-lights-panel.js`. That built file is committed, because HACS ships it as is.
+`custom_components/keyframe_lights/frontend/keyframe-lights-panel.js`. The Lovelace card (`src/card/`) is a second, much smaller bundle,
+`keyframe-lights-card.js`. Both built files are committed, because HACS ships them as is.
 
 Words in the UI follow [`CONTEXT.md`](../CONTEXT.md). The WebSocket contract is in [`docs/plan.md`](../docs/plan.md).
 
@@ -10,10 +11,10 @@ Words in the UI follow [`CONTEXT.md`](../CONTEXT.md). The WebSocket contract is 
 ```sh
 cd frontend
 npm install
-npm run dev        # mock backend at http://localhost:5173/dev/
+npm run dev        # panel mock backend at http://localhost:5173/dev/, card mock at /dev/card.html
 npm run typecheck  # tsc --noEmit
 npm test           # unit tests (vitest) for the framework-free logic, e.g. src/bulk-edit.ts
-npm run build      # writes ../custom_components/keyframe_lights/frontend/keyframe-lights-panel.js
+npm run build      # writes keyframe-lights-panel.js and keyframe-lights-card.js into ../custom_components/keyframe_lights/frontend/
 ```
 
 Run `npm run build` and commit the bundle whenever you change `src/`.

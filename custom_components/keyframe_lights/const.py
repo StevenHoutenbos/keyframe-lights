@@ -10,10 +10,13 @@ PANEL_ICON = "mdi:timeline-clock-outline"
 PANEL_COMPONENT_NAME = "keyframe-lights-panel"
 PANEL_STATIC_URL = f"/{DOMAIN}_static"
 PANEL_JS_FILENAME = "keyframe-lights-panel.js"
+# The Lovelace card, loaded on every dashboard page (see panel.py).
+CARD_JS_FILENAME = "keyframe-lights-card.js"
 
 PLATFORMS = ["light", "select", "switch"]
 
 SERVICE_SELECT_TIMELINE = "select_timeline"
+SERVICE_RESET = "reset"
 
 # Dispatcher signals; payload: group_id. Sent when a Light Group is saved for the
 # first time (entities must be created) or deleted (entities must go).

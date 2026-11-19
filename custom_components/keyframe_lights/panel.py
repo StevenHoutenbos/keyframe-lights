@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.loader import async_get_integration
 
 from .const import (
+    CARD_JS_FILENAME,
     DOMAIN,
     PANEL_COMPONENT_NAME,
     PANEL_ICON,
@@ -22,12 +23,17 @@ from .const import (
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 # HTTP routes cannot be removed, so the static path stays registered across reloads.
 _STATIC_REGISTERED = f"{DOMAIN}_static_registered"
+_CARD_URL = f"{DOMAIN}_card_url"
 
 
-async def _cache_buster(hass: HomeAssistant) -> str:
+async def _card_url(hass: HomeAssistant) -> str:
+    return f"{PANEL_STATIC_URL}/{CARD_JS_FILENAME}?v={await _cache_buster(hass, CARD_JS_FILENAME)}"
+
+
+async def _cache_buster(hass: HomeAssistant, filename: str = PANEL_JS_FILENAME) -> str:
     """The bundle's mtime, so browsers fetch a rebuilt bundle; the manifest version
     when the bundle is missing."""
-    bundle = FRONTEND_DIR / PANEL_JS_FILENAME
+    bundle = FRONTEND_DIR / filename
 
     def _mtime() -> int | None:
         try:
@@ -49,6 +55,12 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         )
         hass.data[_STATIC_REGISTERED] = True
 
+    # The Lovelace card is its own small bundle, loaded on every frontend page so
+    # `type: custom:keyframe-lights-card` works without adding a dashboard resource.
+    card_url = await _card_url(hass)
+    frontend.add_extra_js_url(hass, card_url)
+    hass.data[_CARD_URL] = card_url
+
     if PANEL_URL_PATH in hass.data.get(frontend.DATA_PANELS, {}):
         return
 
@@ -66,5 +78,7 @@ async def async_register_panel(hass: HomeAssistant) -> None:
 
 @callback
 def async_unregister_panel(hass: HomeAssistant) -> None:
-    """Remove the sidebar panel (the static path stays; routes cannot be removed)."""
+    """Remove the sidebar panel and the card (the static path stays; routes cannot be removed)."""
+    if (card_url := hass.data.pop(_CARD_URL, None)) is not None:
+        frontend.remove_extra_js_url(hass, card_url)
     frontend.async_remove_panel(hass, PANEL_URL_PATH, warn_if_unknown=False)

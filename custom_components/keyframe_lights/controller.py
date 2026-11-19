@@ -371,6 +371,27 @@ class GroupController:
     def next_keyframe_id(self) -> str | None:
         return self.frame.segment.next.keyframe.id if self.frame else None
 
+    @property
+    def active_timeline_name(self) -> str | None:
+        timeline = self.group.timelines.get(self.active_timeline_id or "")
+        return timeline.name if timeline else None
+
+    @property
+    def selected_timeline_name(self) -> str | None:
+        timeline = self.group.timelines.get(self.selected_timeline_id or "")
+        return timeline.name if timeline else None
+
+    @property
+    def next_keyframe_at(self) -> datetime | None:
+        return self.frame.segment.next.at if self.frame else None
+
+    @property
+    def next_keyframe_scene_name(self) -> str | None:
+        if self.frame is None:
+            return None
+        scene = self.group.scenes.get(self.frame.segment.next.keyframe.scene_id)
+        return scene.name if scene else None
+
     def status(self) -> dict[str, Any]:
         return {
             "selected_timeline_id": self.selected_timeline_id,
@@ -389,15 +410,20 @@ class GroupController:
         }
 
     @property
-    def manual_hold_cause(self) -> str | None:
-        """Summary of what caused the Manual Hold: the group's, else the most recently
+    def hold_record(self) -> dict[str, Any] | None:
+        """The Manual Change behind the Manual Hold: the group's, else the most recently
         held light's."""
         if self.hold_cause is not None:
-            return self.hold_cause.get("summary")
+            return self.hold_cause
         if self.held_light_causes:
-            latest = max(self.held_light_causes.values(), key=lambda record: record.get("at") or "")
-            return latest.get("summary")
+            return max(self.held_light_causes.values(), key=lambda record: record.get("at") or "")
         return None
+
+    @property
+    def manual_hold_cause(self) -> str | None:
+        """Summary of what caused the Manual Hold."""
+        record = self.hold_record
+        return record.get("summary") if record else None
 
     @property
     def previewing(self) -> bool:
@@ -523,6 +549,13 @@ class GroupController:
         await self._async_take_control(now, None)
         self._notify()
         return driven
+
+    async def async_reset(self) -> None:
+        """Hand the group back to the Timeline: Dimmer Reset and every Manual Hold ends,
+        and the Timeline takes control right away when it is driving the group. This
+        is what the Lovelace card's Reset does."""
+        self.dimmer = DimmerState()
+        await self.async_release_hold()
 
     async def async_release_hold(self, entity_id: str | None = None) -> None:
         """End the group's Manual Hold (or only that light's): the Timeline takes control

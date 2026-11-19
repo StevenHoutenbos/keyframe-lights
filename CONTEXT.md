@@ -53,7 +53,7 @@ A Dimmer Level above neutral: every light in the group, including those off in t
 _Avoid_: Override, full light
 
 **Dimmer Reset**:
-Returning the Dimmer Level to neutral so the Timeline is followed exactly; happens at keyframes flagged to reset and whenever the Group Light is turned back on.
+Returning the Dimmer Level to neutral so the Timeline is followed exactly; happens at keyframes flagged to reset and whenever the Group Light is turned back on. **Reset** (the dashboard card's button and the `keyframe_lights.reset` service) does a Dimmer Reset and ends every Manual Hold at once.
 _Avoid_: Clear override
 
 ### Timeline
