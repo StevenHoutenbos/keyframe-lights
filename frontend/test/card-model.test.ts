@@ -174,6 +174,10 @@ describe("formatTime", () => {
     expect(formatTime(iso, { config: { time_zone: "Europe/Amsterdam" }, locale: { language: "en", time_format: "12" } })).toBe("10:30 PM");
   });
 
+  it("writes midnight as 00:00 in 24 h time", () => {
+    expect(formatTime("2026-11-19T23:00:00Z", { config: { time_zone: "Europe/Amsterdam" }, locale: { language: "en", time_format: "24" } })).toBe("00:00");
+  });
+
   it("is empty for a broken timestamp", () => {
     expect(formatTime("nope", {})).toBe("");
   });

@@ -51,7 +51,7 @@ export class KeyframeLightsCard extends LitElement {
   }
 
   getGridOptions() {
-    return { columns: 6, rows: 3, min_columns: 4, min_rows: 3 };
+    return { columns: 6, rows: "auto", min_columns: 4 };
   }
 
   protected override shouldUpdate(changed: PropertyValues<this>): boolean {
@@ -291,13 +291,15 @@ export class KeyframeLightsCard extends LitElement {
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    /* Two lines at most: "5% · Held by Dev · 22:50" does not fit in a narrow section. */
     .secondary {
       font-size: 12px;
       line-height: 16px;
       color: var(--secondary-text-color);
       overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
     }
     .secondary .hold {
       color: var(--kl-hold);

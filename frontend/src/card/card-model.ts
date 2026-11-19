@@ -90,11 +90,12 @@ export function formatTime(iso: string, hass: Pick<CardHass, "language" | "local
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   const format = hass.locale?.time_format;
+  const hour12 = format === "12" ? true : format === "24" ? false : undefined;
   return new Intl.DateTimeFormat(hass.locale?.language ?? hass.language, {
-    hour: "numeric",
+    hour: hour12 === false ? "2-digit" : "numeric", // 00:00, not 0:00
     minute: "2-digit",
     timeZone: hass.config?.time_zone,
-    hour12: format === "12" ? true : format === "24" ? false : undefined,
+    hour12,
   }).format(date);
 }
 
