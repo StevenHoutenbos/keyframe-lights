@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import itertools
+from collections.abc import Mapping
 from dataclasses import replace
 
 from . import color
-from .model import BoostColor, DimmerState, Frame, LightGroup, LightSetting
+from .model import BoostColor, Capabilities, DimmerState, Frame, LightGroup, LightSetting
+from .scene import limit_to_capabilities
 
 NEUTRAL_WHITE_KELVIN = 4000
 # Brightness (HA %) at or below which a dimmed or boosted light counts as off. Absorbs
@@ -42,7 +44,12 @@ def displayed_brightness(frame: Frame, state: DimmerState) -> float:
     return neutral + position * (100.0 - neutral)
 
 
-def apply_dimmer(frame: Frame, state: DimmerState, group: LightGroup) -> Frame:
+def apply_dimmer(
+    frame: Frame,
+    state: DimmerState,
+    group: LightGroup,
+    capabilities: Mapping[str, Capabilities] | None = None,
+) -> Frame:
     """Frame after the Dimmer Level.
 
     position < 0: each light's brightness = scene brightness * response(-position),
@@ -60,6 +67,10 @@ def apply_dimmer(frame: Frame, state: DimmerState, group: LightGroup) -> Frame:
     - A light off in the scene that Boost switches on keeps the colour the Frame gives it
       (blends carry colour onto off lights); without one it takes the mean colour of the
       group's on lights (mired for all-CT, else OKLab as rgb), else 4000K.
+    - With `capabilities`, each light's result is limited to what it can show
+      (scene.limit_to_capabilities): no colour on a light without colour support,
+      kelvin within its range, brightness 100 on an on/off light. Otherwise the light
+      reports something other than it was sent and looks manually changed.
     """
     position = _clamp(state.position, -1.0, 1.0)
     if position == 0:
@@ -75,6 +86,13 @@ def apply_dimmer(frame: Frame, state: DimmerState, group: LightGroup) -> Frame:
         lights = {
             entity_id: _boost(setting, position, fallback, neutral_white)
             for entity_id, setting in frame.lights.items()
+        }
+    if capabilities:
+        lights = {
+            entity_id: limit_to_capabilities(setting, capabilities[entity_id])
+            if entity_id in capabilities
+            else setting
+            for entity_id, setting in lights.items()
         }
     return replace(frame, lights=lights)
 
