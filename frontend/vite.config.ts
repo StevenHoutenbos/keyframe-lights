@@ -23,22 +23,26 @@ const minifyBundle = (): Plugin => ({
 });
 
 // `npm run dev` serves dev/index.html (mock backend) at http://localhost:5173/dev/
-// `npm run build` writes one self-contained ES module (Lit bundled) into the integration.
-export default defineConfig({
-  server: { port: 5173, strictPort: false, open: false },
-  plugins: [minifyBundle()],
-  build: {
-    outDir: resolve(here, "../custom_components/keyframe_lights/frontend"),
-    emptyOutDir: false,
-    target: "es2021",
-    sourcemap: false,
-    lib: {
-      entry: resolve(here, "src/keyframe-lights-panel.ts"),
-      formats: ["es"],
-      fileName: () => "keyframe-lights-panel.js",
+// `npm run build` writes two self-contained ES modules (Lit bundled) into the integration: the panel and the card.
+// `vite build --mode card` writes the Lovelace card as its own small bundle.
+export default defineConfig(({ mode }) => {
+  const card = mode === "card";
+  return {
+    server: { port: 5173, strictPort: false, open: false },
+    plugins: [minifyBundle()],
+    build: {
+      outDir: resolve(here, "../custom_components/keyframe_lights/frontend"),
+      emptyOutDir: false,
+      target: "es2021",
+      sourcemap: false,
+      lib: {
+        entry: resolve(here, card ? "src/card/index.ts" : "src/keyframe-lights-panel.ts"),
+        formats: ["es"] as ["es"],
+        fileName: () => (card ? "keyframe-lights-card.js" : "keyframe-lights-panel.js"),
+      },
+      rollupOptions: {
+        output: { inlineDynamicImports: true },
+      },
     },
-    rollupOptions: {
-      output: { inlineDynamicImports: true },
-    },
-  },
+  };
 });

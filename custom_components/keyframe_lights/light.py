@@ -14,12 +14,13 @@ from homeassistant.components.light import (
 )
 from homeassistant.const import STATE_ON
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_platform
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 
 from . import KeyframeLightsConfigEntry
-from .const import SIGNAL_GROUP_ADDED
+from .const import SERVICE_RESET, SIGNAL_GROUP_ADDED
 from .controller import GroupController, RestoreData
 from .entity import KeyframeLightsEntity
 
@@ -37,6 +38,10 @@ async def async_setup_entry(
         async_add_entities([GroupLight(runtime.controllers[group_id])])
 
     entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_GROUP_ADDED, _group_added))
+
+    entity_platform.async_get_current_platform().async_register_entity_service(
+        SERVICE_RESET, None, "async_reset_service"
+    )
 
 
 @dataclass
@@ -95,7 +100,20 @@ class GroupLight(KeyframeLightsEntity, LightEntity, RestoreEntity):
             "paused": c.paused,
             "previewing": c.previewing,
             "manual_hold_cause": c.manual_hold_cause,
+            # For the Lovelace card.
+            "active_timeline_name": c.active_timeline_name,
+            "selected_timeline": c.selected_timeline_name,
+            "dimmer_position": c.dimmer.position,
+            "next_keyframe_at": c.next_keyframe_at.isoformat() if c.next_keyframe_at else None,
+            "next_keyframe_scene": c.next_keyframe_scene_name,
+            "manual_hold_source": (c.hold_record or {}).get("source"),
+            "manual_hold_source_name": (c.hold_record or {}).get("source_name"),
+            "manual_hold_at": (c.hold_record or {}).get("at"),
         }
+
+    async def async_reset_service(self) -> None:
+        """Back to the Timeline: ends Manual Holds and resets the Dimmer Level."""
+        await self.controller.async_reset()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         brightness = kwargs.get(ATTR_BRIGHTNESS)

@@ -71,6 +71,24 @@ The words below are the ones the panel uses.
   unavailable (e.g. switched off at the wall) is not a Manual Change; it rejoins the Timeline when
   it returns.
 
+### Dashboard card
+
+Add **Keyframe Lights** from the card picker, or in YAML:
+
+```yaml
+type: custom:keyframe-lights-card
+entity: light.living_room   # the Group Light
+# name: Lounge              # optional
+# timeline_entity: select.living_room_timeline_selection   # optional, found automatically
+```
+
+It shows the group's brightness (drag to dim or boost) and what the Timeline is doing next, and has
+a **Timeline** picker. While the group is on Manual Hold or its Dimmer Level is off neutral, a
+**Reset** button appears; it ends the hold and resets the dimmer so the Timeline takes over again.
+The same is available to automations as `keyframe_lights.reset` on the Group Light. The card is
+loaded by the integration itself; no dashboard resource is needed (reload the browser once after
+updating).
+
 If the home location changes so that a Timeline's Yearly Spans overlap, a Repairs issue asks you to
 fix it. Until then the affected Solar Keyframes are pinned next to their neighbours so the order is
 kept.
@@ -81,6 +99,7 @@ kept.
   [docs/plan.md](docs/plan.md). Decisions: [docs/adr/](docs/adr/).
 - Tests: `uv run --python 3.13 --with-requirements requirements_engine_test.txt pytest tests/engine`
   and `uv run --python 3.13 --with-requirements requirements_test.txt pytest tests/integration`.
-- Panel: `cd frontend && npm ci && npm run build` (the built bundle is committed).
+- Panel and card: `cd frontend && npm ci && npm run build` (both built bundles are committed).
+  `npm run dev` serves the panel mock at `/dev/` and the card mock at `/dev/card.html`.
 - A throwaway local Home Assistant with simulated lights for end-to-end testing:
   [docs/dev-setup.md](docs/dev-setup.md).

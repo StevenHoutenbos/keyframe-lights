@@ -29,6 +29,10 @@
     }
   },
   "services": {
+    "reset": {
+      "name": "Reset",
+      "description": "Hands the Light Group back to the Timeline: every Manual Hold ends and the Dimmer Level returns to neutral. A group that is off stays off."
+    },
     "select_timeline": {
       "name": "Select Timeline",
       "description": "Selects the Timeline that drives the Light Group until Automatic is chosen again. The lights crossfade into it, Manual Holds end and the dimmer resets. A group that is off stays off unless Turn on is set.",
