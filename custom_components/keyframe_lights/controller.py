@@ -189,6 +189,7 @@ class _Command:
     entity_id: str
     service: str
     data: dict[str, Any]
+    target: LightSetting
 
 
 class GroupController:
@@ -735,7 +736,7 @@ class GroupController:
         )
         self._last_sent[eid] = target
         self._cancel_pending(eid)  # our new command supersedes any report awaiting confirmation
-        return _Command(eid, service, data)
+        return _Command(eid, service, data, target)
 
     def _new_context(self, parent: Context | None = None) -> Context:
         context = Context(parent_id=parent.id if parent else None)
@@ -800,6 +801,10 @@ class GroupController:
             _LOGGER.warning(
                 "Keyframe Lights could not send %s to %s: %s", command.service, command.entity_id, err
             )
+            # The light never got it: comparing its reports with it would make a false
+            # Manual Change, and the next update must send it again.
+            if self._last_sent.get(command.entity_id) is command.target:
+                self._forget_light(command.entity_id)
 
     def _track(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task:
         task = self.hass.async_create_task(coro, f"keyframe_lights {self.group.id}", eager_start=True)
@@ -970,6 +975,9 @@ class GroupController:
             start = self._flight_from.get(eid, last)
             return bool(observed.on) not in {bool(start.on), bool(last.on)}
         # Lights in rgb mode report rgb as sent, not at full value: compare both at full value.
+        if last.color_temp_kelvin is None and last.rgb_color is None:
+            # A Light Setting without colour leaves the light's colour alone.
+            observed = replace(observed, color_temp_kelvin=None, rgb_color=None)
         return throttle.is_visible_change(
             _as_reported(last), _full_value(observed), colour_tolerance=MANUAL_COLOUR_TOLERANCE
         )
