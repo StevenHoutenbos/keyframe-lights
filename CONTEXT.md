@@ -34,6 +34,10 @@ _Avoid_: Light state, light config
 A Light Setting in a Scene that applies to all its lights at once; individual Light Settings override it per light.
 _Avoid_: Global setting, all-lights value
 
+**Scene Override**:
+A named Scene from a Light Group's own library that takes over the group for a set time (`keyframe_lights.apply_scene`), then hands it back. Starting it snapshots the Dimmer Level, every Manual Hold and the held lights' states, ends the holds and does a Dimmer Reset. When the time runs out, or **Reset** is called while it runs, everything is restored: lights that followed the Timeline rejoin it as it is by then, held lights and groups get their saved states back and are held again, the Dimmer Level returns, and a group that was off goes off again. Any other end (Group Light switched off or adjusted, a Timeline selected, a Manual Change) discards the snapshot, and that action wins. Keyframes that arrive meanwhile do not end it and their flags are skipped.
+_Avoid_: Boost, temporary scene, timed hold
+
 ### Dimmer
 
 **Group Light**:
@@ -53,7 +57,7 @@ A Dimmer Level above neutral: every light in the group, including those off in t
 _Avoid_: Override, full light
 
 **Dimmer Reset**:
-Returning the Dimmer Level to neutral so the Timeline is followed exactly; happens at keyframes flagged to reset and whenever the Group Light is turned back on. **Reset** (the dashboard card's button and the `keyframe_lights.reset` service) does a Dimmer Reset and ends every Manual Hold at once.
+Returning the Dimmer Level to neutral so the Timeline is followed exactly; happens at keyframes flagged to reset and whenever the Group Light is turned back on. **Reset** (the dashboard card's button and the `keyframe_lights.reset` service) does a Dimmer Reset and ends every Manual Hold at once. While a Scene Override runs, Reset ends it with restore instead.
 _Avoid_: Clear override
 
 ### Timeline
