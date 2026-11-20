@@ -31,7 +31,29 @@
   "services": {
     "reset": {
       "name": "Reset",
-      "description": "Hands the Light Group back to the Timeline: every Manual Hold ends and the Dimmer Level returns to neutral. A group that is off stays off."
+      "description": "With a Scene Override running, ends it and restores the lights as they were before it. Otherwise hands the Light Group back to the Timeline: every Manual Hold ends and the Dimmer Level returns to neutral. A group that is off stays off."
+    },
+    "apply_scene": {
+      "name": "Apply Scene",
+      "description": "Shows a Scene on the Light Group for a while, then restores what was there: lights following the Timeline rejoin it, held lights get their saved states back. Calling it again while it runs replaces the Scene and restarts the timer.",
+      "fields": {
+        "scene": {
+          "name": "Scene",
+          "description": "Name or id of a Scene of the Light Group."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "How long the Scene shows before the restore, from 1 minute to 24 hours."
+        },
+        "transition": {
+          "name": "Transition",
+          "description": "Seconds to move into the Scene."
+        },
+        "return_transition": {
+          "name": "Return transition",
+          "description": "Seconds to move back to the Timeline or the saved states."
+        }
+      }
     },
     "select_timeline": {
       "name": "Select Timeline",
@@ -51,6 +73,9 @@
   "exceptions": {
     "unknown_timeline": {
       "message": "Light Group {group} has no Timeline {timeline}."
+    },
+    "unknown_scene": {
+      "message": "Light Group {group} has no Scene {scene}."
     }
   }
 }

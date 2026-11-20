@@ -17,6 +17,7 @@ PLATFORMS = ["light", "select", "switch"]
 
 SERVICE_SELECT_TIMELINE = "select_timeline"
 SERVICE_RESET = "reset"
+SERVICE_APPLY_SCENE = "apply_scene"
 
 # Dispatcher signals; payload: group_id. Sent when a Light Group is saved for the
 # first time (entities must be created) or deleted (entities must go).

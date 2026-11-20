@@ -93,6 +93,45 @@ If the home location changes so that a Timeline's Yearly Spans overlap, a Repair
 fix it. Until then the affected Solar Keyframes are pinned next to their neighbours so the order is
 kept.
 
+### Scene Override
+
+A **Scene Override** shows one of a group's Scenes for a while, then puts things back as they were:
+lights that follow the Timeline rejoin it, held lights get their saved state and Manual Hold back,
+and a group that was off goes off again. Call `keyframe_lights.apply_scene` on the Group Light with
+`scene` (name or id), and optionally `duration` (default 15 minutes, from 1 minute to 24 hours),
+`transition` (into the Scene) and `return_transition` (back). Calling it again while one runs
+replaces the Scene and restarts the timer. `keyframe_lights.reset` ends it with restore, and the
+Group Light's `scene_override` attribute shows the running Scene (or null) with `scene_override_until`
+as its end time. Switching or dimming the Group Light, selecting a Timeline or a Manual Change ends a
+Scene Override without restoring anything.
+
+A button that toggles a bedroom to Bright for 15 minutes, using the Group Light's `scene_override`
+attribute:
+
+```yaml
+automation:
+  - alias: Bedroom bright for 15 minutes
+    triggers:
+      - trigger: state
+        entity_id: input_button.bedroom_bright   # any button or event entity
+    actions:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ state_attr('light.bedroom', 'scene_override') is not none }}"
+            sequence:
+              - action: keyframe_lights.reset
+                target:
+                  entity_id: light.bedroom
+        default:
+          - action: keyframe_lights.apply_scene
+            target:
+              entity_id: light.bedroom
+            data:
+              scene: Bright
+              duration: 900
+```
+
 ## Development
 
 - Vocabulary: [CONTEXT.md](CONTEXT.md). Plan, architecture and WebSocket contract:

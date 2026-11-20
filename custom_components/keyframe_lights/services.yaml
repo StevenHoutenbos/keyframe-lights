@@ -20,3 +20,42 @@ reset:
     entity:
       integration: keyframe_lights
       domain: light
+
+apply_scene:
+  target:
+    entity:
+      integration: keyframe_lights
+      domain: light
+  fields:
+    scene:
+      required: true
+      example: "Bright"
+      selector:
+        text:
+    duration:
+      required: false
+      default: 900
+      selector:
+        number:
+          min: 60
+          max: 86400
+          unit_of_measurement: s
+          mode: box
+    transition:
+      required: false
+      default: 1
+      selector:
+        number:
+          min: 0
+          max: 3600
+          unit_of_measurement: s
+          mode: box
+    return_transition:
+      required: false
+      default: 4
+      selector:
+        number:
+          min: 0
+          max: 3600
+          unit_of_measurement: s
+          mode: box
