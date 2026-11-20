@@ -39,6 +39,15 @@ export type Tone = "muted" | "hold";
 export interface StatusPart {
   text: string;
   tone: Tone;
+  /** Long text that is cut with an ellipsis on one line, so the part after it stays visible. */
+  truncate?: boolean;
+}
+
+export interface OverrideView {
+  scene: string;
+  /** "12 min left", or "< 1 min left" in the last minute. */
+  timeLeft: string;
+  endingSoon: boolean;
 }
 
 export interface TimelineView {
@@ -57,8 +66,10 @@ export interface CardView {
   on: boolean;
   /** Brightness shown, 1–100. */
   percent: number;
-  /** Away from the keyframes: on Manual Hold, or the Dimmer Level is off neutral. What Reset ends. */
+  /** Away from the keyframes: on Manual Hold, the Dimmer Level is off neutral, or a Scene Override runs. What the End or Reset button ends. */
   away: boolean;
+  /** A Scene Override is running: the button ends it (with restore) instead of Reset. */
+  override: OverrideView | null;
   status: StatusPart[];
   /** Full description of the Manual Change behind a hold, for the tooltip. */
   holdDetail?: string;
@@ -67,6 +78,18 @@ export interface CardView {
 
 const AUTOMATIC = "Automatic";
 const NEUTRAL_EPSILON = 0.01;
+const MINUTE_MS = 60_000;
+
+/** The running Scene Override, or null when none runs (no Scene, no end time, or the end time has passed). */
+export function overrideView(attrs: Record<string, unknown>, now: number): OverrideView | null {
+  const scene = text(attrs.scene_override);
+  const until = text(attrs.scene_override_until);
+  if (!scene || !until) return null;
+  const remaining = Date.parse(until) - now;
+  if (Number.isNaN(remaining) || remaining <= 0) return null;
+  if (remaining < MINUTE_MS) return { scene, timeLeft: "< 1 min left", endingSoon: true };
+  return { scene, timeLeft: `${Math.ceil(remaining / MINUTE_MS)} min left`, endingSoon: false };
+}
 
 /** The Light Group's Timeline selection entity: the configured one, else the `select` on the same device. */
 export function findTimelineEntity(hass: CardHass, config: CardConfig): string | undefined {
@@ -116,7 +139,7 @@ function heldBy(source: string | undefined, sourceName: string | undefined): str
   }
 }
 
-export function cardView(hass: CardHass, config: CardConfig): CardView | null {
+export function cardView(hass: CardHass, config: CardConfig, now: number = Date.now()): CardView | null {
   const light = hass.states[config.entity];
   if (!light) return null;
   const attrs = light.attributes;
@@ -130,7 +153,8 @@ export function cardView(hass: CardHass, config: CardConfig): CardView | null {
   const heldLights = Array.isArray(attrs.held_lights) ? attrs.held_lights.length : 0;
   const held = attrs.manual_hold === true || heldLights > 0;
   const dimmed = Math.abs(dimmer) > NEUTRAL_EPSILON;
-  const away = on && (held || dimmed);
+  const override = available && on ? overrideView(attrs, now) : null;
+  const away = on && (held || dimmed || override !== null);
 
   const status: StatusPart[] = [];
   if (!available) {
@@ -139,7 +163,10 @@ export function cardView(hass: CardHass, config: CardConfig): CardView | null {
     status.push({ text: "Off", tone: "muted" });
   } else {
     status.push({ text: `${percent}%`, tone: "muted" });
-    if (held) {
+    if (override) {
+      // Wins over a Manual Hold or a dimmed Dimmer Level: the Scene Override is what the group is doing now.
+      status.push({ text: override.scene, tone: "hold", truncate: true }, { text: override.timeLeft, tone: "hold" });
+    } else if (held) {
       const at = text(attrs.manual_hold_at);
       const by = heldBy(text(attrs.manual_hold_source), text(attrs.manual_hold_source_name));
       status.push({ text: at ? `${by} · ${formatTime(at, hass)}` : by, tone: "hold" });
@@ -176,8 +203,9 @@ export function cardView(hass: CardHass, config: CardConfig): CardView | null {
     on,
     percent,
     away,
+    override,
     status,
-    holdDetail: held ? text(attrs.manual_hold_cause) : undefined,
+    holdDetail: held && !override ? text(attrs.manual_hold_cause) : undefined,
     timeline,
   };
 }

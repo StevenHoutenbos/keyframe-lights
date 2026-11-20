@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import { property, state } from "lit/decorators.js";
 
-import { icon, mdiChevronDown, mdiClockOutline, mdiLightbulb, mdiPower, mdiRestore } from "../icons";
+import { icon, mdiChevronDown, mdiClockOutline, mdiLightbulb, mdiPower, mdiRestore, mdiStop } from "../icons";
 import {
   cardView,
   findTimelineEntity,
@@ -10,10 +10,13 @@ import {
   type CardHass,
   type CardView,
   type EntityRegistryEntry,
+  type StatusPart,
 } from "./card-model";
 
 const SLIDER_STEP = 5;
 const SEND_DELAY_MS = 300;
+/** Redraws the countdown of a running Scene Override. Home Assistant is not polled; this only re-reads the clock. */
+const COUNTDOWN_MS = 1000;
 
 /**
  * Lovelace card for one Light Group's Group Light, in the look of a Mushroom light card:
@@ -26,6 +29,9 @@ export class KeyframeLightsCard extends LitElement {
   /** While dragging or typing on the slider: the value not yet confirmed by Home Assistant. */
   @state() private _pending: number | null = null;
   private _sendTimer?: number;
+  private _countdown?: number;
+  /** The last render showed a Scene Override, so the countdown has to keep redrawing it. */
+  private _countingDown = false;
   private _dragging = false;
 
   static getConfigElement(): HTMLElement {
@@ -62,9 +68,19 @@ export class KeyframeLightsCard extends LitElement {
     return ids.some((id) => id && old.states[id] !== this.hass!.states[id]);
   }
 
+  override connectedCallback() {
+    super.connectedCallback();
+    this._countdown = window.setInterval(() => {
+      if (this._countingDown) this.requestUpdate();
+    }, COUNTDOWN_MS);
+  }
+
   override disconnectedCallback() {
     super.disconnectedCallback();
+    window.clearInterval(this._countdown);
+    this._countdown = undefined;
     window.clearTimeout(this._sendTimer);
+    this._sendTimer = undefined;
   }
 
   // --- actions ---------------------------------------------------------------
@@ -75,6 +91,7 @@ export class KeyframeLightsCard extends LitElement {
 
   private _toggle = () => this._call("light", "toggle", { entity_id: this._config!.entity });
 
+  /** Ends a Scene Override with restore, or does the usual Reset back to the Timeline. */
   private _reset = () => this._call("keyframe_lights", "reset", { entity_id: this._config!.entity });
 
   private _moreInfo = () =>
@@ -141,6 +158,26 @@ export class KeyframeLightsCard extends LitElement {
 
   // --- render ------------------------------------------------------------------
 
+  /**
+   * The status parts joined with " · ". A Scene Override's Scene name is cut with an ellipsis and its
+   * time left sits in the same run, so the time stays visible in the two-line clamp.
+   */
+  private _statusLine(view: CardView) {
+    const parts = view.status;
+    const at = parts.findIndex((part) => part.truncate);
+    const plain = (list: StatusPart[]) =>
+      list.map(
+        (part, i) => html`${i ? " · " : nothing}<span class=${part.tone === "hold" ? "hold" : ""}>${part.text}</span>`,
+      );
+    if (at < 0) return plain(parts);
+    // The Scene name and the time left after it are one template, so the markup stays balanced.
+    const scene = parts[at];
+    const time = parts[at + 1];
+    return html`${plain(parts.slice(0, at))}${at ? " · " : nothing}<span class="run"
+        ><span class="scene hold">${scene.text}</span
+        ><span class="rest"> · <span class="hold">${time?.text ?? ""}</span></span></span>`;
+  }
+
   protected override render() {
     if (!this._config || !this.hass) return nothing;
     const view = cardView(this.hass, this._config);
@@ -150,15 +187,14 @@ export class KeyframeLightsCard extends LitElement {
     const shown = this._pending ?? view.percent;
     const showSlider = view.on;
     const disabled = !view.available;
+    this._countingDown = view.override !== null;
+    const endLabel = view.override ? "End" : "Reset";
     return html`<ha-card class=${view.on ? "on" : "off"}>
       <div class="row head">
         <button class="shape" ?disabled=${disabled} @click=${this._toggle} aria-label="Toggle ${view.name}">${icon(mdiLightbulb, 24)}</button>
-        <button class="text" @click=${this._moreInfo} title=${view.holdDetail ?? ""}>
+        <button class="text" @click=${this._moreInfo} title=${view.override ? `Scene override: ${view.override.scene}` : (view.holdDetail ?? "")}>
           <span class="primary">${view.name}</span>
-          <span class="secondary">${view.status.map(
-            (part, i) =>
-              html`${i ? " · " : nothing}<span class=${part.tone === "hold" ? "hold" : ""}>${part.text}</span>`,
-          )}</span>
+          <span class="secondary">${this._statusLine(view)}</span>
         </button>
         <button class="ctl power" ?disabled=${disabled} aria-pressed=${view.on} aria-label="Power ${view.name}" @click=${this._toggle}>
           ${icon(mdiPower, 24)}
@@ -204,9 +240,13 @@ export class KeyframeLightsCard extends LitElement {
                 </div>`
               : html`<span></span>`}
             ${view.away
-              ? html`<button class="fbtn back" @click=${this._reset} title="Back to the Timeline: ends the hold and resets the dimmer" aria-label="Reset ${view.name} to the Timeline">
-                  ${icon(mdiRestore, 18)}Reset
-                </button>`
+              ? view.override
+                ? html`<button class="fbtn back" @click=${this._reset} title="End the Scene override: the group goes back to how it was" aria-label="End the Scene override on ${view.name}">
+                    ${icon(mdiStop, 18)}${endLabel}
+                  </button>`
+                : html`<button class="fbtn back" @click=${this._reset} title="Back to the Timeline: ends the hold and resets the dimmer" aria-label="Reset ${view.name} to the Timeline">
+                    ${icon(mdiRestore, 18)}${endLabel}
+                  </button>`
               : nothing}
           </div>`
         : nothing}
@@ -215,6 +255,8 @@ export class KeyframeLightsCard extends LitElement {
 
   static override styles = css`
     :host {
+      /* A long Scene name must not widen a grid column: the card shrinks and the name is cut. */
+      min-width: 0;
       --kl-accent: var(--state-light-active-color, #ffa528);
       --kl-hold: var(--warning-color, #ff9800);
       --kl-follow: var(--primary-color, #03a9f4);
@@ -304,6 +346,25 @@ export class KeyframeLightsCard extends LitElement {
     .secondary .hold {
       color: var(--kl-hold);
       font-weight: 500;
+    }
+    /* A long Scene name is cut with an ellipsis; the time left after it never wraps away. */
+    .secondary .run {
+      display: inline-flex;
+      align-items: baseline;
+      max-width: 100%;
+      min-width: 0;
+      vertical-align: bottom;
+    }
+    .secondary .scene {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    /* pre keeps the space before the dot: a flex item would otherwise lose its leading space. */
+    .secondary .rest {
+      flex: none;
+      white-space: pre;
     }
     .ctl {
       width: var(--kl-size);

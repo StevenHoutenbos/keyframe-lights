@@ -39,6 +39,8 @@ URL options:
 
 In the console, `mock.emitStatus()` pushes a status event and `mock.config` shows the saved config.
 
+The card mock (`/dev/card.html`) has seven Light Groups and a "not found" card. Scene Overrides are on Living room (12 min), Kitchen (a very long Scene name), Bedroom (2.5 min at load: counts down, then ends on its own), Attic (unavailable, so its override is not shown) and Study (its `scene_override_until` has already passed, so it shows Boosted with Reset).
+
 Below 870 px the page sets `narrow`, as Home Assistant does. The toolbar then shows the menu button, which fires `hass-toggle-menu`.
 
 ## Layout
