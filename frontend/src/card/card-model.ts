@@ -80,6 +80,14 @@ const AUTOMATIC = "Automatic";
 const NEUTRAL_EPSILON = 0.01;
 const MINUTE_MS = 60_000;
 
+/** Time left until `iso`: "12 min", rounded up; "< 1 min" in the last minute and once it has passed. Null for a broken timestamp. */
+export function minutesLeft(iso: string, now: number): string | null {
+  const remaining = Date.parse(iso) - now;
+  if (Number.isNaN(remaining)) return null;
+  if (remaining < MINUTE_MS) return "< 1 min";
+  return `${Math.ceil(remaining / MINUTE_MS)} min`;
+}
+
 /** The running Scene Override, or null when none runs (no Scene, no end time, or the end time has passed). */
 export function overrideView(attrs: Record<string, unknown>, now: number): OverrideView | null {
   const scene = text(attrs.scene_override);
@@ -87,8 +95,7 @@ export function overrideView(attrs: Record<string, unknown>, now: number): Overr
   if (!scene || !until) return null;
   const remaining = Date.parse(until) - now;
   if (Number.isNaN(remaining) || remaining <= 0) return null;
-  if (remaining < MINUTE_MS) return { scene, timeLeft: "< 1 min left", endingSoon: true };
-  return { scene, timeLeft: `${Math.ceil(remaining / MINUTE_MS)} min left`, endingSoon: false };
+  return { scene, timeLeft: `${minutesLeft(until, now)} left`, endingSoon: remaining < MINUTE_MS };
 }
 
 /** The Light Group's Timeline selection entity: the configured one, else the `select` on the same device. */
@@ -167,9 +174,12 @@ export function cardView(hass: CardHass, config: CardConfig, now: number = Date.
       // Wins over a Manual Hold or a dimmed Dimmer Level: the Scene Override is what the group is doing now.
       status.push({ text: override.scene, tone: "hold", truncate: true }, { text: override.timeLeft, tone: "hold" });
     } else if (held) {
-      const at = text(attrs.manual_hold_at);
       const by = heldBy(text(attrs.manual_hold_source), text(attrs.manual_hold_source_name));
-      status.push({ text: at ? `${by} · ${formatTime(at, hass)}` : by, tone: "hold" });
+      // A hold that releases by itself says when (#62); otherwise, when it started.
+      const back = minutesLeft(text(attrs.manual_hold_until) ?? "", now);
+      const at = text(attrs.manual_hold_at);
+      if (back) status.push({ text: `${by} · back in ${back}`, tone: "hold" });
+      else status.push({ text: at ? `${by} · ${formatTime(at, hass)}` : by, tone: "hold" });
     } else if (dimmed) {
       status.push({ text: dimmer < 0 ? "Dimmed" : "Boosted", tone: "hold" });
     } else if (attrs.paused === true) {

@@ -66,6 +66,7 @@ export function newGroup(name: string): LightGroup {
     name,
     lights: [],
     hold_policy: "hold_group",
+    hold_release_minutes: 0,
     boost_color: "timeline",
     update_interval_s: 30,
     scenes: { [day.id]: day, [evening.id]: evening },

@@ -1,11 +1,20 @@
-import { LitElement, css, html, nothing } from "lit";
+import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import { property, state } from "lit/decorators.js";
 
 import { icon, mdiAlert, mdiAlertCircle, mdiDelete } from "../icons";
 import { expectedObserved, formatAt, manualChangeStyles, sourceLine } from "../manual-change";
 import { sharedStyles } from "../styles";
 import type { Capabilities, Config, GroupStatus, HoldPolicy, LightGroup, LightInfo, ValidationIssue } from "../types";
-import { HOLD_POLICY_LABELS, define, fire, isError, produce } from "../util";
+import {
+  HOLD_POLICY_LABELS,
+  HOLD_RELEASE_MAX_MINUTES,
+  HOLD_RELEASE_MIN_MINUTES,
+  define,
+  fire,
+  isError,
+  parseHoldMinutes,
+  produce,
+} from "../util";
 
 function capabilityLabel(c: Capabilities): string {
   const parts = [];
@@ -26,6 +35,8 @@ export class KlGroupSettings extends LitElement {
   @property({ type: Boolean }) isNew = false;
 
   @state() private _filter = "";
+  /** What is typed in the release-minutes field while it is not a valid value (null = show the saved one). */
+  @state() private _holdDraft: string | null = null;
 
   private _change(fn: (g: LightGroup) => void) {
     fire(this, "group-changed", produce(this.group, fn));
@@ -150,7 +161,8 @@ export class KlGroupSettings extends LitElement {
               </label>`,
             )}
           </div>
-          <p class="muted small">Manual Hold ends at the next Dimmer Reset or any adjustment of the Group Light.</p>
+          ${this._renderHoldRelease()}
+          <p class="muted small">Manual Hold ends at the next Dimmer Reset, any adjustment of the Group Light, or the release time above.</p>
 
           <details>
             <summary>Advanced</summary>
@@ -185,6 +197,47 @@ export class KlGroupSettings extends LitElement {
             </section>`}
       </div>
     `;
+  }
+
+  /** The release time of a Manual Hold (#62). What is typed is only saved once it is valid. */
+  private _renderHoldRelease() {
+    const enforce = this.group.hold_policy === "enforce";
+    const draft = this._holdDraft ?? String(this.group.hold_release_minutes);
+    const invalid = this._holdDraft !== null && parseHoldMinutes(this._holdDraft) === null;
+    return html`<label class="field">
+      <span class="label">Back to the Timeline after (minutes)</span>
+      <input
+        type="number"
+        inputmode="numeric"
+        min=${HOLD_RELEASE_MIN_MINUTES}
+        max=${HOLD_RELEASE_MAX_MINUTES}
+        step="1"
+        .value=${draft}
+        ?disabled=${enforce}
+        aria-invalid=${invalid ? "true" : "false"}
+        aria-describedby="hold-release-help hold-release-error"
+        @input=${(e: Event) => this._setHoldRelease((e.target as HTMLInputElement).value)}
+      />
+      ${invalid
+        ? html`<span id="hold-release-error" class="small err">Enter a whole number from 0 to ${HOLD_RELEASE_MAX_MINUTES}. 0 means never.</span>`
+        : nothing}
+      <span id="hold-release-help" class="small muted">
+        ${enforce
+          ? "Not used under Enforce: a changed light goes straight back to the Timeline."
+          : "0 means never. Otherwise the Manual Hold ends by itself this long after it started, and again after each change to the held light (it is still being adjusted)."}
+      </span>
+    </label>`;
+  }
+
+  private _setHoldRelease(raw: string) {
+    const minutes = parseHoldMinutes(raw);
+    this._holdDraft = minutes === null ? raw : null;
+    if (minutes !== null) this._change((d) => (d.hold_release_minutes = minutes));
+  }
+
+  protected override willUpdate(changed: PropertyValues) {
+    // Another Light Group is shown: forget what was typed for the previous one.
+    if (changed.has("group") && changed.get("group")?.id !== this.group.id) this._holdDraft = null;
   }
 
   private _renderManualChanges() {

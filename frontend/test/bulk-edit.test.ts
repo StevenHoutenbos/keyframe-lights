@@ -65,6 +65,7 @@ function group(id: string, name: string, lights: string[], scenes: Scene[], keyf
     name,
     lights,
     hold_policy: "hold_group",
+    hold_release_minutes: 0,
     boost_color: "timeline",
     update_interval_s: 30,
     scenes: Object.fromEntries(scenes.map((s) => [s.id, s])),

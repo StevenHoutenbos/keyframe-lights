@@ -242,6 +242,60 @@ describe("Scene Override", () => {
   });
 });
 
+describe("Manual Hold release", () => {
+  const NOW = Date.parse("2026-11-19T21:00:00+01:00");
+  const back = (seconds: number) => new Date(NOW + seconds * 1000).toISOString();
+  const hold = (attributes: Record<string, unknown>) =>
+    cardView(
+      hassWith([
+        light("on", {
+          manual_hold: true,
+          manual_hold_source: "user",
+          manual_hold_source_name: "Steven",
+          manual_hold_at: "2026-11-19T20:55:00+01:00",
+          ...attributes,
+        }),
+      ]),
+      config,
+      NOW,
+    )!;
+
+  it("says who holds the group and when it comes back by itself", () => {
+    const view = hold({ manual_hold_until: back(12 * 60) });
+    expect(view.status[1]).toEqual({ text: "Held by Steven · back in 12 min", tone: "hold" });
+  });
+
+  it("rounds the time left up to whole minutes", () => {
+    expect(hold({ manual_hold_until: back(11 * 60 + 1) }).status[1].text).toBe("Held by Steven · back in 12 min");
+    expect(hold({ manual_hold_until: back(60) }).status[1].text).toBe("Held by Steven · back in 1 min");
+  });
+
+  it("shows < 1 min in the last minute, and once the release time has passed", () => {
+    expect(hold({ manual_hold_until: back(59) }).status[1].text).toBe("Held by Steven · back in < 1 min");
+    expect(hold({ manual_hold_until: back(-5) }).status[1].text).toBe("Held by Steven · back in < 1 min");
+  });
+
+  it("keeps the time of the hold when no release is set", () => {
+    expect(hold({ manual_hold_until: null }).status[1].text).toBe("Held by Steven · 20:55");
+  });
+
+  it("applies to a held light (Hold Light) too", () => {
+    const view = cardView(
+      hassWith([
+        light("on", {
+          held_lights: ["light.a"],
+          manual_hold: false,
+          manual_hold_source: "device",
+          manual_hold_until: back(5 * 60),
+        }),
+      ]),
+      config,
+      NOW,
+    )!;
+    expect(view.status[1]).toEqual({ text: "Held by device · back in 5 min", tone: "hold" });
+  });
+});
+
 describe("findTimelineEntity", () => {
   const entities = {
     "light.living_room": { entity_id: "light.living_room", device_id: "dev1", platform: "keyframe_lights" },
