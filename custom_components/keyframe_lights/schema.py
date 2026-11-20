@@ -17,6 +17,7 @@ import voluptuous as vol
 from homeassistant.helpers import config_validation as cv
 from voluptuous.humanize import humanize_error
 
+from .engine.hold import check_release_minutes
 from .engine.model import (
     EASING_PRESETS,
     BoostColor,
@@ -38,6 +39,14 @@ def _integer(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise vol.Invalid("expected an integer")
     return value
+
+
+def _release_minutes(value: Any) -> int:
+    """0 (never) or 1 to 1440 minutes: the engine's bounds (#62)."""
+    try:
+        return check_release_minutes(_integer(value))
+    except ValueError as err:
+        raise vol.Invalid(str(err)) from err
 
 
 def _clock(value: Any) -> str:
@@ -154,6 +163,8 @@ LIGHT_GROUP = vol.Schema(
         vol.Required("name"): str,
         vol.Optional("lights"): [cv.entity_domain("light")],
         vol.Optional("hold_policy"): _values(HoldPolicy),
+        # 0 = a Manual Hold never releases on its own; else 1 to 1440 minutes (#62).
+        vol.Optional("hold_release_minutes"): _release_minutes,
         vol.Optional("boost_color"): _values(BoostColor),
         vol.Optional("update_interval_s"): vol.All(_integer, vol.Range(min=1, max=3600)),
         vol.Optional("scenes"): _keyed_by_id(SCENE),

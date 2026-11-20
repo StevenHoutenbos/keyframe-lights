@@ -141,6 +141,18 @@ export const WEEKDAYS_LONG = ["Monday", "Tuesday", "Wednesday", "Thursday", "Fri
 
 // --- labels ----------------------------------------------------------------------
 
+/** Manual Hold release minutes: 0 means never, else 1 to 1440 (#62). */
+export const HOLD_RELEASE_MIN_MINUTES = 0;
+export const HOLD_RELEASE_MAX_MINUTES = 1440;
+
+/** The whole number of minutes typed for a Manual Hold release, or null when it is not 0 to 1440. */
+export function parseHoldMinutes(raw: string): number | null {
+  const value = raw.trim();
+  if (!/^\d+$/.test(value)) return null;
+  const minutes = Number(value);
+  return minutes <= HOLD_RELEASE_MAX_MINUTES ? minutes : null;
+}
+
 export const HOLD_POLICY_LABELS: Record<HoldPolicy, { label: string; help: string }> = {
   enforce: { label: "Enforce", help: "Put the light back on the Timeline after a Manual Change." },
   hold_light: { label: "Hold Light", help: "Put only the changed light on Manual Hold." },

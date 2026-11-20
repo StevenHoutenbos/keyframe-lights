@@ -54,6 +54,7 @@ from . import manual_change
 from .const import DOMAIN
 from .engine import dimmer as dimmer_engine
 from .engine import evaluate, throttle
+from .engine import hold as hold_engine
 from .engine import override as override_engine
 from .engine import scene as scene_engine
 from .engine.model import (
@@ -91,6 +92,8 @@ CONFIRM_S = 3.0
 MANUAL_COLOUR_TOLERANCE = 3.0
 # How many of our own Context ids to remember.
 MAX_CONTEXTS = 512
+# Key of the group's Manual Hold release clock in hold_release_at (entity ids are the others).
+GROUP_CLOCK = "group"
 
 _NOT_THERE = (STATE_UNAVAILABLE, STATE_UNKNOWN)
 OFF = LightSetting(on=False)
@@ -108,6 +111,10 @@ def transition_start(segment: Segment) -> datetime:
     if transition.kind == TransitionKind.FADE:
         return max(segment.previous.at, segment.next.at - timedelta(minutes=transition.fade_minutes))
     return segment.previous.at
+
+
+def _iso(moment: datetime | None) -> str | None:
+    return moment.isoformat() if moment is not None else None
 
 
 def _full_value(setting: LightSetting) -> LightSetting:
@@ -153,6 +160,8 @@ class RestoreData:
     # OverrideSnapshot (engine/override.py) of a running Scene Override: its Scene id,
     # end time and what the restore brings back.
     scene_override: dict[str, Any] | None = None
+    # Release time (ISO 8601) of each Manual Hold clock: GROUP_CLOCK or a held light (#62).
+    hold_release_at: dict[str, str] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -167,6 +176,7 @@ class RestoreData:
             "held_light_causes": dict(self.held_light_causes),
             "manual_changes": list(self.manual_changes),
             "scene_override": self.scene_override,
+            "hold_release_at": dict(self.hold_release_at),
         }
 
     @classmethod
@@ -191,6 +201,11 @@ class RestoreData:
             scene_override=data.get("scene_override")
             if isinstance(data.get("scene_override"), dict)
             else None,
+            hold_release_at={
+                key: value
+                for key, value in (data.get("hold_release_at") or {}).items()
+                if isinstance(value, str)
+            },
         )
 
 
@@ -218,6 +233,9 @@ class GroupController:
         self.held_lights: set[str] = set()
         self.hold_cause: dict[str, Any] | None = None  # ManualChangeRecord behind held_group
         self.held_light_causes: dict[str, dict[str, Any]] = {}  # ... behind held_lights
+        # Release time of each Manual Hold clock (#62): GROUP_CLOCK, or a held light's entity id.
+        self.hold_release_at: dict[str, datetime] = {}
+        self._hold_unsub: CALLBACK_TYPE | None = None
         self.manual_changes: list[dict[str, Any]] = []  # newest first
         self.frame: Frame | None = None
         self.selected_timeline_id: str | None = None  # None = Automatic (weekday assignment)
@@ -266,6 +284,8 @@ class GroupController:
             self.held_light_causes = {
                 eid: record for eid, record in data.held_light_causes.items() if eid in self.held_lights
             }
+            self.hold_release_at = self._release_times_from_data(data)
+            self._start_missing_clocks()
             self.manual_changes = list(data.manual_changes)
             self._last_auto_on = data.last_auto_on
             self._last_arrival = data.last_arrival
@@ -297,6 +317,7 @@ class GroupController:
             held_light_causes=dict(self.held_light_causes),
             manual_changes=list(self.manual_changes),
             scene_override=self.override.to_dict() if self.override is not None else None,
+            hold_release_at={key: release.isoformat() for key, release in self.hold_release_at.items()},
         )
 
     @callback
@@ -312,6 +333,9 @@ class GroupController:
             self._end_override_of_deleted_scene()
         self._started = True
         self._subscribe()
+        # A Manual Hold whose release passed while Home Assistant was down releases at once.
+        if released := self._expire_holds(dt_util.now()):
+            self._track(self._async_send_released(released))
         self._async_resume_override()
         self._async_tick()
 
@@ -323,6 +347,7 @@ class GroupController:
                 unsub()
         self._unsub_interval = self._unsub_state = self._unsub_point = None
         self._cancel_override_timer()
+        self._cancel_hold_timer()
         for task in list(self._tasks):
             task.cancel()
         self._tasks.clear()
@@ -337,6 +362,12 @@ class GroupController:
         if self.override is not None and self.override.scene_id not in group.scenes:
             self._end_override_of_deleted_scene()
         self.group = group
+        if not self._clocks_on():
+            self.hold_release_at.clear()  # 0 minutes (or Enforce): Manual Holds never release on their own
+            self._sync_hold_timer()
+        else:
+            # Holds that started while the minutes were 0 get a full clock from now.
+            self._start_missing_clocks()
         for eid in removed:
             self._forget_light(eid)
             self._release_light(eid)
@@ -458,7 +489,20 @@ class GroupController:
             "hold_cause": self.hold_cause,
             "held_light_causes": dict(self.held_light_causes),
             "manual_changes": list(self.manual_changes),
+            "hold_release_at": {
+                "group": _iso(self.hold_release_at.get(GROUP_CLOCK)) if self.held_group else None,
+                "lights": {eid: _iso(self.hold_release_at.get(eid)) for eid in sorted(self.held_lights)},
+            },
         }
+
+    @property
+    def manual_hold_until(self) -> datetime | None:
+        """When the whole Light Group is back on the Timeline: the latest release among the
+        current holds, or None (no hold, or a hold that never releases on its own)."""
+        keys = ([GROUP_CLOCK] if self.held_group else []) + sorted(self.held_lights)
+        if not keys:
+            return None
+        return hold_engine.latest_release(self.hold_release_at.get(key) for key in keys)
 
     @property
     def hold_record(self) -> dict[str, Any] | None:
@@ -808,6 +852,13 @@ class GroupController:
         self.held_light_causes = {
             eid: record for eid, record in snapshot.held_light_causes.items() if eid in held_lights
         }
+        # Held again with fresh clocks: none ran during the override (#62).
+        self.hold_release_at = {}
+        if self.held_group:
+            self._start_clock(GROUP_CLOCK)
+        for eid in held_lights:
+            self._start_clock(eid)
+        self._sync_hold_timer()
         self._deferred_restore = {eid: snapshot.saved[eid] for eid in plan.deferred if eid in snapshot.saved}
         now = dt_util.now()
         frame = self._evaluate(now)
@@ -1167,11 +1218,114 @@ class GroupController:
         self.hold_cause = None
         self.held_light_causes.clear()
         self._deferred_restore.clear()
+        self.hold_release_at.clear()
+        self._sync_hold_timer()
 
     def _release_light(self, eid: str) -> None:
         self.held_lights.discard(eid)
         self.held_light_causes.pop(eid, None)
         self._deferred_restore.pop(eid, None)
+        self.hold_release_at.pop(eid, None)
+        self._sync_hold_timer()
+
+    # --- Manual Hold release clocks (#62; engine/hold.py) -------------------------------
+
+    def _clocks_on(self) -> bool:
+        """Holds release on their own: Hold Light or Hold Group with minutes set (not Enforce)."""
+        return hold_engine.starts_clock(self.group.hold_release_minutes) and (
+            self.group.hold_policy != HoldPolicy.ENFORCE
+        )
+
+    def _start_clock(self, key: str) -> None:
+        if key in self.hold_release_at or not self._clocks_on():
+            return
+        self.hold_release_at[key] = hold_engine.release_at(dt_util.now(), self.group.hold_release_minutes)
+
+    def _start_missing_clocks(self) -> None:
+        """Every current hold without a clock gets a full one from now (#62). Holds that
+        already have one keep it."""
+        if not self._clocks_on():
+            return
+        if self.held_group:
+            self._start_clock(GROUP_CLOCK)
+        for eid in sorted(self.held_lights):
+            self._start_clock(eid)
+        self._sync_hold_timer()
+
+    def _restart_clock(self, key: str) -> None:
+        """Activity on a held light: its clock starts again from now."""
+        if key not in self.hold_release_at:
+            return
+        self.hold_release_at[key] = hold_engine.release_at(dt_util.now(), self.group.hold_release_minutes)
+        self._sync_hold_timer()
+        self._notify()  # the Group Light's manual_hold_until
+
+    def _release_times_from_data(self, data: RestoreData) -> dict[str, datetime]:
+        """The stored release times of holds that are still there (none when the clocks
+        are off now)."""
+        times: dict[str, datetime] = {}
+        if not self._clocks_on():
+            return times
+        for key, value in data.hold_release_at.items():
+            if (key == GROUP_CLOCK and self.held_group) or key in self.held_lights:
+                try:
+                    times[key] = datetime.fromisoformat(value)
+                except ValueError:
+                    _LOGGER.warning("Keyframe Lights: %s: unreadable Manual Hold release time", self.group.id)
+        return times
+
+    def _sync_hold_timer(self) -> None:
+        """One timer, at the earliest release."""
+        self._cancel_hold_timer()
+        if not self._started:
+            return
+        if (next_at := hold_engine.earliest(self.hold_release_at.values())) is not None:
+            self._hold_unsub = async_track_point_in_utc_time(
+                self.hass, self._async_hold_timer, dt_util.as_utc(next_at)
+            )
+
+    def _cancel_hold_timer(self) -> None:
+        if self._hold_unsub is not None:
+            self._hold_unsub()
+            self._hold_unsub = None
+
+    @callback
+    def _async_hold_timer(self, _now: datetime) -> None:
+        self._hold_unsub = None
+        if not self._started:
+            return
+        if released := self._expire_holds(dt_util.now()):
+            self._track(self._async_send_released(released))
+        self._notify()
+
+    def _expire_holds(self, now: datetime) -> list[str]:
+        """End the holds whose clock has run out. Returns the lights they released (the
+        whole group's members for a group hold). Sends nothing."""
+        released: list[str] = []
+        for key in hold_engine.due_keys(self.hold_release_at, now):
+            self.hold_release_at.pop(key, None)
+            if key == GROUP_CLOCK:
+                if self.held_group:
+                    self.held_group = False
+                    self.hold_cause = None
+                    released.extend(self.group.lights)
+            elif key in self.held_lights:
+                self._release_light(key)
+                released.append(key)
+        self._sync_hold_timer()
+        return released
+
+    async def _async_send_released(self, released: list[str]) -> None:
+        """Released lights rejoin the Timeline with the fixed crossfade. Nothing is sent when
+        the Timeline cannot drive the group now (paused, previewing, off): the hold has
+        simply ended and the Timeline takes control when it can again."""
+        now = dt_util.now()
+        if not self._driving() or self._evaluate(now) is None:
+            return
+        for eid in released:
+            self._forget_light(eid)
+        await self._async_apply_now(now, SELECT_TRANSITION_S, released)
+        self._notify()
 
     @callback
     def _async_member_changed(self, event: Event[EventStateChangedData]) -> None:
@@ -1200,6 +1354,12 @@ class GroupController:
         switched_off = old.state == STATE_ON and new.state == STATE_OFF and not self._in_flight(eid)
         if switched_off and self.is_on and self._async_all_switched_off(new, event.context):
             return
+        # Activity on a held light that is not ours restarts its release clock (#62). It is
+        # not a Manual Change: no record, no log line, no new hold.
+        if self.held_group:
+            self._restart_clock(GROUP_CLOCK)
+        if eid in self.held_lights:
+            self._restart_clock(eid)
         if not self.is_on or self.paused or self.held_group or eid in self.held_lights:
             return  # the Timeline is not driving this light right now
         last = self._last_sent.get(eid)
@@ -1346,8 +1506,12 @@ class GroupController:
             self._track(self._async_apply_now(now, None, [eid]))
         elif policy == HoldPolicy.HOLD_LIGHT:
             self.held_lights.add(eid)
+            self._start_clock(eid)
+            self._sync_hold_timer()
         else:
             self.held_group = True
+            self._start_clock(GROUP_CLOCK)
+            self._sync_hold_timer()
         self._notify()
 
     async def _async_record_manual_change(

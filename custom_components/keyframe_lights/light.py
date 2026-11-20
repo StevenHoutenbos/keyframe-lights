@@ -128,6 +128,8 @@ class GroupLight(KeyframeLightsEntity, LightEntity, RestoreEntity):
             "manual_hold_source": (c.hold_record or {}).get("source"),
             "manual_hold_source_name": (c.hold_record or {}).get("source_name"),
             "manual_hold_at": (c.hold_record or {}).get("at"),
+            # When the whole group is back on the Timeline by itself (#62); null if it never is.
+            "manual_hold_until": c.manual_hold_until.isoformat() if c.manual_hold_until else None,
             # For the Lovelace card and automations (Scene Override).
             "scene_override": c.scene_override_name,
             "scene_override_until": c.scene_override_until.isoformat() if c.scene_override_until else None,

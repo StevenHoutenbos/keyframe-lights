@@ -93,6 +93,8 @@ export interface LightGroup {
   name: string;
   lights: string[];
   hold_policy: HoldPolicy;
+  /** Minutes after which a Manual Hold releases by itself: 0 = never, else 1 to 1440 (#62). */
+  hold_release_minutes: number;
   boost_color: BoostColor;
   update_interval_s: number;
   scenes: Record<string, Scene>;
@@ -247,6 +249,8 @@ export interface GroupStatus {
   held_light_causes?: Record<string, ManualChangeRecord>;
   /** The last Manual Changes (any Hold Policy, Enforce included), newest first. */
   manual_changes?: ManualChangeRecord[];
+  /** When each Manual Hold releases by itself (ISO 8601), null where it never does. Missing on older backends. */
+  hold_release_at?: { group: string | null; lights: Record<string, string | null> };
 }
 
 export type StatusMap = Record<string, GroupStatus>;

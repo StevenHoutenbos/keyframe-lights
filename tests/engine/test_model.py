@@ -55,3 +55,13 @@ def test_config_round_trips_through_dict():
     )
     config = Config(groups={"living": group})
     assert Config.from_dict(config.to_dict()) == config
+
+
+def test_hold_release_minutes_round_trip_and_default_to_never():
+    group = LightGroup(id="living", name="Living room", hold_release_minutes=12)
+    assert LightGroup.from_dict(group.to_dict()) == group
+    assert group.to_dict()["hold_release_minutes"] == 12
+    # Groups stored before #62 have no field: they keep today's behaviour (never).
+    stored = LightGroup(id="living", name="Living room").to_dict()
+    del stored["hold_release_minutes"]
+    assert LightGroup.from_dict(stored).hold_release_minutes == 0

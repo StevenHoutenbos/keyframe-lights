@@ -317,6 +317,8 @@ class LightGroup:
     name: str
     lights: tuple[str, ...] = ()
     hold_policy: HoldPolicy = HoldPolicy.HOLD_GROUP
+    # Minutes after which a Manual Hold releases by itself: 0 = never, else 1 to 1440 (#62).
+    hold_release_minutes: int = 0
     boost_color: BoostColor = BoostColor.TIMELINE
     update_interval_s: int = 30
     scenes: dict[str, Scene] = field(default_factory=dict)
@@ -332,6 +334,7 @@ class LightGroup:
             "name": self.name,
             "lights": list(self.lights),
             "hold_policy": self.hold_policy.value,
+            "hold_release_minutes": self.hold_release_minutes,
             "boost_color": self.boost_color.value,
             "update_interval_s": self.update_interval_s,
             "scenes": {k: v.to_dict() for k, v in self.scenes.items()},
@@ -347,6 +350,7 @@ class LightGroup:
             name=data["name"],
             lights=tuple(data.get("lights", [])),
             hold_policy=HoldPolicy(data.get("hold_policy", "hold_group")),
+            hold_release_minutes=int(data.get("hold_release_minutes", 0)),
             boost_color=BoostColor(data.get("boost_color", "timeline")),
             update_interval_s=data.get("update_interval_s", 30),
             scenes={k: Scene.from_dict(v) for k, v in data.get("scenes", {}).items()},

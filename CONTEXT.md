@@ -15,11 +15,11 @@ A change to a light in a Light Group made by something other than the plugin or 
 _Avoid_: Override, external change
 
 **Hold Policy**:
-A per-Light-Group choice of how to react to a Manual Change: **Enforce** (put the light back on the Timeline), **Hold Light** (put only that light on Manual Hold) or **Hold Group** (put the whole group on Manual Hold).
+A per-Light-Group choice of how to react to a Manual Change: **Enforce** (put the light back on the Timeline), **Hold Light** (put only that light on Manual Hold) or **Hold Group** (put the whole group on Manual Hold). Under Hold Light or Hold Group, the group's **Hold Release** (minutes, 0 = never) can end a Manual Hold by itself.
 _Avoid_: Override mode
 
 **Manual Hold**:
-The state of a light, or a whole Light Group, that the Timeline has stopped driving because of a Manual Change. Ends at the next Dimmer Reset, any adjustment of the Group Light, the selection of a Timeline (which also does a Dimmer Reset), or a held light being switched on from outside while the Timeline has it on; the Timeline then takes control again.
+The state of a light, or a whole Light Group, that the Timeline has stopped driving because of a Manual Change. Ends at the next Dimmer Reset, any adjustment of the Group Light, the selection of a Timeline (which also does a Dimmer Reset), or a held light being switched on from outside while the Timeline has it on; the Timeline then takes control again. With a Hold Release set, it also ends when its clock runs out: each hold starts its own clock, and activity on the held light (a change that is not the plugin's own, e.g. a dimmer still being turned) starts it again. The released lights crossfade back over 4 s. The clock does not run during a Scene Override, and a hold that comes back after one gets a fresh clock. If the Timeline cannot drive the group when the clock runs out (paused, previewing, off), the hold just ends with nothing sent.
 _Avoid_: Override, manual control, pause
 
 **Scene**:

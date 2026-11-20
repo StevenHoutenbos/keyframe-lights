@@ -70,6 +70,12 @@ The words below are the ones the panel uses.
   Manual Hold ends at the next Dimmer Reset or any adjustment of the Group Light. A light that goes
   unavailable (e.g. switched off at the wall) is not a Manual Change; it rejoins the Timeline when
   it returns.
+- **Back to the Timeline after** (per group, minutes, next to the Hold Policy; `0` = never, the
+  default; `1` to `1440`): a Manual Hold also ends by itself that long after it started. Each
+  further change to the held light (or, under Hold Group, to any member) restarts the clock, as
+  it is still being adjusted. The lights then crossfade back to the Timeline over 4 s. Not used
+  under Enforce. A Scene Override pauses the clock, and holds that come back after it get a fresh
+  one. The Group Light's `manual_hold_until` attribute shows when the group is back on its own.
 
 ### Dashboard card
 
@@ -85,6 +91,7 @@ entity: light.living_room   # the Group Light
 It shows the group's brightness (drag to dim or boost) and what the Timeline is doing next, and has
 a **Timeline** picker. While the group is on Manual Hold or its Dimmer Level is off neutral, a
 **Reset** button appears; it ends the hold and resets the dimmer so the Timeline takes over again.
+A hold that releases by itself shows `Held by <source> · back in 12 min`.
 While a Scene Override runs, the status line shows its Scene and the time left (`72% · Bright · 12 min
 left`), and the button reads **End** instead: it ends the override and restores the group as it was.
 The card only shows an override; starting one stays with automations. The same is available to

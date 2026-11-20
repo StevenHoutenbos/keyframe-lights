@@ -126,6 +126,7 @@ const bedroom: LightGroup = {
   name: "Bedroom",
   lights: ["light.bedroom_ceiling", "light.bedroom_bedside"],
   hold_policy: "hold_group",
+  hold_release_minutes: 0,
   scenes: {
     b_wake: scene("b_wake", "Wake up", ls(true, 50, 2700)),
     b_morning: scene("b_morning", "Morning", ls(true, 80, 4000)),
@@ -145,6 +146,7 @@ const bathroom: LightGroup = {
   name: "Bathroom",
   lights: ["light.bathroom_ceiling", "light.bathroom_mirror"],
   hold_policy: "hold_light",
+  hold_release_minutes: 0,
   scenes: {
     // Used at 06:30 and 23:30.
     w_wind: scene("w_wind", "wind down", ls(true, 35, 2202), { "light.bathroom_mirror": ls(null, 50) }),
@@ -163,6 +165,7 @@ const dining: LightGroup = {
   name: "Dining room",
   lights: ["light.dining_pendant_1", "light.dining_pendant_2", "light.dining_pendant_3", "light.dining_spots", "light.dining_cabinet"],
   hold_policy: "hold_group",
+  hold_release_minutes: 0,
   scenes: {
     // Used at 06:30 and 23:30; per-light values on 4 of the 5 lights.
     d_wind: scene("d_wind", "wind down", ls(true, 30, 2202), {
@@ -186,6 +189,7 @@ const living: LightGroup = {
   name: "Living room",
   lights: ["light.living_ceiling", "light.living_floor_lamp", "light.living_tv_strip", "light.living_reading"],
   hold_policy: "hold_group",
+  hold_release_minutes: 0,
   scenes: {
     l_early: scene("l_early", "Early", ls(true, 40, 2700), { "light.living_tv_strip": ls(false, null), "light.living_reading": ls(false, null) }),
     l_morning: scene("l_morning", "Morning", ls(true, 70, 3500), { "light.living_tv_strip": ls(false, null) }),
@@ -216,6 +220,7 @@ const toilet: LightGroup = {
   name: "Toilet",
   lights: ["light.toilet"],
   hold_policy: "enforce",
+  hold_release_minutes: 0,
   scenes: {
     t_early: scene("t_early", "Early", ls(true, 30, 2700)),
     t_morning: scene("t_morning", "Morning", ls(true, 80, 3500)),
