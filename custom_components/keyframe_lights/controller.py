@@ -285,6 +285,7 @@ class GroupController:
                 eid: record for eid, record in data.held_light_causes.items() if eid in self.held_lights
             }
             self.hold_release_at = self._release_times_from_data(data)
+            self._start_missing_clocks()
             self.manual_changes = list(data.manual_changes)
             self._last_auto_on = data.last_auto_on
             self._last_arrival = data.last_arrival
@@ -364,6 +365,9 @@ class GroupController:
         if not self._clocks_on():
             self.hold_release_at.clear()  # 0 minutes (or Enforce): Manual Holds never release on their own
             self._sync_hold_timer()
+        else:
+            # Holds that started while the minutes were 0 get a full clock from now.
+            self._start_missing_clocks()
         for eid in removed:
             self._forget_light(eid)
             self._release_light(eid)
@@ -1236,6 +1240,17 @@ class GroupController:
         if key in self.hold_release_at or not self._clocks_on():
             return
         self.hold_release_at[key] = hold_engine.release_at(dt_util.now(), self.group.hold_release_minutes)
+
+    def _start_missing_clocks(self) -> None:
+        """Every current hold without a clock gets a full one from now (#62). Holds that
+        already have one keep it."""
+        if not self._clocks_on():
+            return
+        if self.held_group:
+            self._start_clock(GROUP_CLOCK)
+        for eid in sorted(self.held_lights):
+            self._start_clock(eid)
+        self._sync_hold_timer()
 
     def _restart_clock(self, key: str) -> None:
         """Activity on a held light: its clock starts again from now."""

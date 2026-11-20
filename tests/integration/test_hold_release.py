@@ -397,3 +397,62 @@ async def test_a_held_light_comes_back_on_hold_with_a_fresh_clock_after_a_scene_
     await settle(hass, freezer, 2)  # 961 s
     assert status(runtime)["manual_hold"]["lights"] == []
     assert brightness_pct(hass, "light.a") == 80
+
+
+# --- minutes changed while holds are running (#62) ---------------------------------------
+
+
+def saved_group(minutes: int, policy: HoldPolicy = HoldPolicy.HOLD_LIGHT) -> LightGroup:
+    return replace(make_group(hold_policy=policy), hold_release_minutes=minutes)
+
+
+async def test_setting_minutes_gives_existing_holds_a_fresh_clock(
+    hass, config_entry, lights, hass_storage, freezer
+) -> None:
+    runtime = await start(hass, config_entry, hass_storage, freezer, minutes=0, policy=HoldPolicy.HOLD_LIGHT)
+    lights["light.a"].external(brightness=38)  # BASE: a hold that never releases on its own
+    await hass.async_block_till_done()
+    await settle(hass, freezer, 30)
+
+    await runtime.async_save_group(saved_group(1))  # 30 s: a full minute from now
+    await hass.async_block_till_done()
+    assert light_release(runtime, "light.a").startswith(at(90))
+    assert attrs(hass)["manual_hold_until"].startswith(at(90))
+
+    await settle(hass, freezer, 59)  # 89 s
+    assert status(runtime)["manual_hold"]["lights"] == ["light.a"]
+    await settle(hass, freezer, 2)  # 91 s
+    assert status(runtime)["manual_hold"]["lights"] == []
+
+
+async def test_setting_minutes_back_to_zero_drops_the_clocks_but_keeps_the_holds(
+    hass, config_entry, lights, hass_storage, freezer
+) -> None:
+    runtime = await start(hass, config_entry, hass_storage, freezer, minutes=1, policy=HoldPolicy.HOLD_GROUP)
+    lights["light.a"].external(brightness=38)
+    await hass.async_block_till_done()
+
+    await runtime.async_save_group(saved_group(0, HoldPolicy.HOLD_GROUP))
+    await hass.async_block_till_done()
+    assert group_release(runtime) is None
+    assert attrs(hass)["manual_hold_until"] is None
+
+    await settle(hass, freezer, 120)
+    assert status(runtime)["manual_hold"]["group"] is True
+
+
+async def test_a_hold_restored_without_a_clock_gets_one_at_startup(
+    hass, config_entry, lights, hass_storage, freezer
+) -> None:
+    """Held while the minutes were 0; Home Assistant restarts with the minutes set."""
+    await start(hass, config_entry, hass_storage, freezer, minutes=0, policy=HoldPolicy.HOLD_LIGHT)
+    lights["light.a"].external(brightness=38)  # BASE
+    await hass.async_block_till_done()
+    await settle(hass, freezer, 30)
+
+    hass_storage[STORAGE_KEY] = stored(saved_group(1))
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    runtime = config_entry.runtime_data
+    assert status(runtime)["manual_hold"]["lights"] == ["light.a"]
+    assert light_release(runtime, "light.a").startswith(at(90))  # restart time + a minute

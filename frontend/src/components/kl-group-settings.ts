@@ -1,4 +1,4 @@
-import { LitElement, css, html, nothing, type PropertyValues } from "lit";
+import { LitElement, css, html, nothing } from "lit";
 import { property, state } from "lit/decorators.js";
 
 import { icon, mdiAlert, mdiAlertCircle, mdiDelete } from "../icons";
@@ -204,7 +204,7 @@ export class KlGroupSettings extends LitElement {
     const enforce = this.group.hold_policy === "enforce";
     const draft = this._holdDraft ?? String(this.group.hold_release_minutes);
     const invalid = this._holdDraft !== null && parseHoldMinutes(this._holdDraft) === null;
-    return html`<label class="field">
+    return html`<label class="field hold-release ${enforce ? "dimmed" : ""}">
       <span class="label">Back to the Timeline after (minutes)</span>
       <input
         type="number"
@@ -232,12 +232,9 @@ export class KlGroupSettings extends LitElement {
   private _setHoldRelease(raw: string) {
     const minutes = parseHoldMinutes(raw);
     this._holdDraft = minutes === null ? raw : null;
+    // The editor blocks Save while this is invalid.
+    fire(this, "hold-release-invalid", minutes === null);
     if (minutes !== null) this._change((d) => (d.hold_release_minutes = minutes));
-  }
-
-  protected override willUpdate(changed: PropertyValues) {
-    // Another Light Group is shown: forget what was typed for the previous one.
-    if (changed.has("group") && changed.get("group")?.id !== this.group.id) this._holdDraft = null;
   }
 
   private _renderManualChanges() {
@@ -386,6 +383,13 @@ export class KlGroupSettings extends LitElement {
       }
       .light.disabled {
         cursor: not-allowed;
+        opacity: 0.6;
+      }
+      .hold-release input:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .hold-release.dimmed > .label {
         opacity: 0.6;
       }
       .light .text {

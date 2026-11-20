@@ -8,6 +8,7 @@
 
 import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import { property, state } from "lit/decorators.js";
+import { keyed } from "lit/directives/keyed.js";
 
 import {
   deleteGroup,
@@ -73,6 +74,10 @@ export class KeyframeLightsPanel extends LitElement {
   @state() private _view: View = { name: "groups" };
   @state() private _draft?: LightGroup;
   @state() private _original = "";
+  /** The Group editor is re-created (keyed) on open and discard, so typed values start afresh. */
+  @state() private _editEpoch = 0;
+  /** The release-minutes field of the open group shows an invalid value: Save is blocked. */
+  @state() private _holdReleaseInvalid = false;
   @state() private _isNew = false;
   @state() private _issues: ValidationIssue[] = [];
   @state() private _validating = false;
@@ -275,6 +280,8 @@ export class KeyframeLightsPanel extends LitElement {
     this._original = JSON.stringify(group);
     this._isNew = isNew;
     this._issues = [];
+    this._holdReleaseInvalid = false;
+    this._editEpoch++;
     this._view = { name: "group" };
     this._validateSoon();
   }
@@ -285,6 +292,7 @@ export class KeyframeLightsPanel extends LitElement {
     this._draft = undefined;
     this._isNew = false;
     this._issues = [];
+    this._holdReleaseInvalid = false;
     this._view = { name: "groups" };
   }
 
@@ -308,6 +316,8 @@ export class KeyframeLightsPanel extends LitElement {
       this._toList();
     } else {
       this._draft = JSON.parse(this._original) as LightGroup;
+      this._holdReleaseInvalid = false;
+      this._editEpoch++;
       this._validateSoon();
     }
   };
@@ -419,7 +429,7 @@ export class KeyframeLightsPanel extends LitElement {
     const editing = this._view.name === "group" && this._draft;
     const house = this._view.name === "house";
     const errors = this._issues.filter(isError).length;
-    const saveBlocked = !this._dirty || this._saving || hasErrors(this._issues);
+    const saveBlocked = !this._dirty || this._saving || hasErrors(this._issues) || this._holdReleaseInvalid;
     return html`
       <div class="layout">
         <header class="toolbar">
@@ -444,7 +454,7 @@ export class KeyframeLightsPanel extends LitElement {
                   class="btn tb primary"
                   @click=${this._save}
                   ?disabled=${saveBlocked}
-                  title=${errors ? `Fix ${errors} error${errors === 1 ? "" : "s"} to save` : this._dirty ? "Save" : "No changes"}
+                  title=${errors ? `Fix ${errors} error${errors === 1 ? "" : "s"} to save` : this._holdReleaseInvalid ? "Fix Back to the Timeline after to save" : this._dirty ? "Save" : "No changes"}
                 >
                   ${this._saving ? "Saving…" : "Save"}
                 </button>
@@ -477,7 +487,7 @@ export class KeyframeLightsPanel extends LitElement {
       return html`<div class="wrap"><div class="empty">Loading…</div></div>`;
     }
     if (this._view.name === "group" && this._draft) {
-      return html`<kl-group-editor
+      return keyed(this._editEpoch, html`<kl-group-editor
         class="wrap"
         .hass=${this.hass}
         .group=${this._draft}
@@ -493,8 +503,9 @@ export class KeyframeLightsPanel extends LitElement {
           this._draft = ev.detail;
           this._validateSoon();
         }}
+        @hold-release-invalid=${(ev: CustomEvent<boolean>) => (this._holdReleaseInvalid = ev.detail)}
         @delete-group=${() => this._deleteGroup(this._draft!.id)}
-      ></kl-group-editor>`;
+      ></kl-group-editor>`);
     }
     if (this._view.name === "house") {
       return html`<kl-house-view
