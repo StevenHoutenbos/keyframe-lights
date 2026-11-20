@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import voluptuous as vol
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_TRANSITION,
@@ -14,14 +15,16 @@ from homeassistant.components.light import (
 )
 from homeassistant.const import STATE_ON
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_platform
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 
 from . import KeyframeLightsConfigEntry
-from .const import SERVICE_RESET, SIGNAL_GROUP_ADDED
+from .const import SERVICE_APPLY_SCENE, SERVICE_RESET, SIGNAL_GROUP_ADDED
 from .controller import GroupController, RestoreData
+from .engine import override as override_engine
 from .entity import KeyframeLightsEntity
 
 
@@ -39,8 +42,24 @@ async def async_setup_entry(
 
     entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_GROUP_ADDED, _group_added))
 
-    entity_platform.async_get_current_platform().async_register_entity_service(
-        SERVICE_RESET, None, "async_reset_service"
+    platform = entity_platform.async_get_current_platform()
+    platform.async_register_entity_service(SERVICE_RESET, None, "async_reset_service")
+    platform.async_register_entity_service(
+        SERVICE_APPLY_SCENE,
+        {
+            vol.Required("scene"): cv.string,
+            vol.Optional("duration", default=override_engine.DEFAULT_DURATION_S): vol.All(
+                vol.Coerce(float),
+                vol.Range(min=override_engine.MIN_DURATION_S, max=override_engine.MAX_DURATION_S),
+            ),
+            vol.Optional("transition", default=override_engine.DEFAULT_TRANSITION_S): vol.All(
+                vol.Coerce(float), vol.Range(min=0, max=3600)
+            ),
+            vol.Optional("return_transition", default=override_engine.DEFAULT_RETURN_TRANSITION_S): vol.All(
+                vol.Coerce(float), vol.Range(min=0, max=3600)
+            ),
+        },
+        "async_apply_scene_service",
     )
 
 
@@ -109,11 +128,27 @@ class GroupLight(KeyframeLightsEntity, LightEntity, RestoreEntity):
             "manual_hold_source": (c.hold_record or {}).get("source"),
             "manual_hold_source_name": (c.hold_record or {}).get("source_name"),
             "manual_hold_at": (c.hold_record or {}).get("at"),
+            # For the Lovelace card and automations (Scene Override).
+            "scene_override": c.scene_override_name,
+            "scene_override_until": c.scene_override_until.isoformat() if c.scene_override_until else None,
         }
 
     async def async_reset_service(self) -> None:
-        """Back to the Timeline: ends Manual Holds and resets the Dimmer Level."""
+        """Back to the Timeline: ends Manual Holds and resets the Dimmer Level. With a
+        Scene Override running, ends it with restore instead."""
         await self.controller.async_reset()
+
+    async def async_apply_scene_service(
+        self, scene: str, duration: float, transition: float, return_transition: float
+    ) -> None:
+        """Show a Scene for `duration` seconds, then restore (Scene Override)."""
+        await self.controller.async_apply_scene(
+            self.controller.scene_id_for(scene),
+            duration,
+            transition,
+            return_transition,
+            context=self._context,
+        )
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         brightness = kwargs.get(ATTR_BRIGHTNESS)

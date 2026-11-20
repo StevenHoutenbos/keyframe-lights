@@ -41,6 +41,7 @@ from homeassistant.core import (
     State,
     callback,
 )
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_point_in_utc_time,
@@ -50,8 +51,10 @@ from homeassistant.helpers.event import (
 from homeassistant.util import dt as dt_util
 
 from . import manual_change
+from .const import DOMAIN
 from .engine import dimmer as dimmer_engine
 from .engine import evaluate, throttle
+from .engine import override as override_engine
 from .engine import scene as scene_engine
 from .engine.model import (
     DimmerState,
@@ -147,6 +150,9 @@ class RestoreData:
     hold_cause: dict[str, Any] | None = None
     held_light_causes: dict[str, dict[str, Any]] = field(default_factory=dict)
     manual_changes: list[dict[str, Any]] = field(default_factory=list)
+    # OverrideSnapshot (engine/override.py) of a running Scene Override: its Scene id,
+    # end time and what the restore brings back.
+    scene_override: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -160,6 +166,7 @@ class RestoreData:
             "hold_cause": self.hold_cause,
             "held_light_causes": dict(self.held_light_causes),
             "manual_changes": list(self.manual_changes),
+            "scene_override": self.scene_override,
         }
 
     @classmethod
@@ -181,6 +188,9 @@ class RestoreData:
             manual_changes=[r for r in data.get("manual_changes") or [] if isinstance(r, dict)][
                 : manual_change.MAX_MANUAL_CHANGES
             ],
+            scene_override=data.get("scene_override")
+            if isinstance(data.get("scene_override"), dict)
+            else None,
         )
 
 
@@ -214,6 +224,11 @@ class GroupController:
         self._last_auto_on: str | None = None
         self._last_arrival: str | None = None
         self._previews = 0  # running Previews that cover this group's lights
+        # Scene Override (engine/override.py): the snapshot while it runs, its timer, and the
+        # saved states of held lights that were unavailable when the restore ran.
+        self.override: override_engine.OverrideSnapshot | None = None
+        self._override_unsub: CALLBACK_TYPE | None = None
+        self._deferred_restore: dict[str, LightSetting] = {}
 
         # Per-light bookkeeping
         self._last_sent: dict[str, LightSetting] = {}
@@ -255,8 +270,19 @@ class GroupController:
             self._last_auto_on = data.last_auto_on
             self._last_arrival = data.last_arrival
             self.selected_timeline_id = data.selected_timeline_id
+            self.override = self._override_from_data(data.scene_override)
         if paused is not None:
             self.paused = paused
+
+    @staticmethod
+    def _override_from_data(data: dict[str, Any] | None) -> override_engine.OverrideSnapshot | None:
+        if data is None:
+            return None
+        try:
+            return override_engine.OverrideSnapshot.from_dict(data)
+        except (KeyError, TypeError, ValueError):
+            _LOGGER.warning("Keyframe Lights: discarding an unreadable Scene Override of a Light Group")
+            return None
 
     def restore_data(self) -> RestoreData:
         return RestoreData(
@@ -270,6 +296,7 @@ class GroupController:
             hold_cause=self.hold_cause,
             held_light_causes=dict(self.held_light_causes),
             manual_changes=list(self.manual_changes),
+            scene_override=self.override.to_dict() if self.override is not None else None,
         )
 
     @callback
@@ -281,8 +308,11 @@ class GroupController:
             self.is_on = any(self._light_state(eid) == STATE_ON for eid in self.group.lights)
         if self.selected_timeline_id not in (None, *self.group.timelines):
             self.selected_timeline_id = None  # the selected Timeline was deleted while we were not running
+        if self.override is not None and self.override.scene_id not in self.group.scenes:
+            self._end_override_of_deleted_scene()
         self._started = True
         self._subscribe()
+        self._async_resume_override()
         self._async_tick()
 
     @callback
@@ -292,6 +322,7 @@ class GroupController:
             if unsub is not None:
                 unsub()
         self._unsub_interval = self._unsub_state = self._unsub_point = None
+        self._cancel_override_timer()
         for task in list(self._tasks):
             task.cancel()
         self._tasks.clear()
@@ -303,6 +334,8 @@ class GroupController:
     def async_update_group(self, group: LightGroup) -> None:
         """A new version of the group was saved; keep runtime state."""
         removed = set(self.group.lights) - set(group.lights)
+        if self.override is not None and self.override.scene_id not in group.scenes:
+            self._end_override_of_deleted_scene()
         self.group = group
         for eid in removed:
             self._forget_light(eid)
@@ -351,13 +384,31 @@ class GroupController:
 
     @property
     def displayed_brightness(self) -> float | None:
-        if self.frame is None:
+        frame = self._shown_frame()
+        if frame is None:
             return None
         try:
-            return dimmer_engine.displayed_brightness(self.frame, self.dimmer)
+            return dimmer_engine.displayed_brightness(frame, self.dimmer)
         except Exception:
             _LOGGER.exception("displayed_brightness failed for %s", self.group.id)
             return None
+
+    def _shown_frame(self) -> Frame | None:
+        """The frame the Group Light shows: the Scene's while a Scene Override runs."""
+        if self.frame is None or self.override is None:
+            return self.frame
+        return replace(self.frame, lights=self._scene_lights(self.override.scene_id))
+
+    @property
+    def scene_override_name(self) -> str | None:
+        if self.override is None:
+            return None
+        scene = self.group.scenes.get(self.override.scene_id)
+        return scene.name if scene else None
+
+    @property
+    def scene_override_until(self) -> datetime | None:
+        return self.override.until if self.override is not None else None
 
     @property
     def active_timeline_id(self) -> str | None:
@@ -438,6 +489,7 @@ class GroupController:
         context: Context | None = None,
     ) -> None:
         """Group Light turned on or dimmed. Hands every light back to the Timeline."""
+        self._end_override("the Group Light was adjusted")
         now = dt_util.now()
         frame = self._evaluate(now)
         if not self.is_on:
@@ -451,6 +503,7 @@ class GroupController:
 
     async def async_turn_off(self, transition: float | None = None, context: Context | None = None) -> None:
         """Group Light turned off: all members off; the Timeline keeps evaluating."""
+        self._end_override("the Group Light was switched off")
         self.is_on = False
         self._release_holds()
         self._cancel_stagger()
@@ -461,12 +514,16 @@ class GroupController:
         self._notify()
 
     async def async_set_paused(self, paused: bool) -> None:
-        """Timeline Pause. Resuming catches the lights up straight away."""
+        """Timeline Pause. Resuming catches the lights up straight away (or, when a Scene
+        Override ran out meanwhile, restores them)."""
         if self.paused == paused:
             return
         self.paused = paused
         if not paused:
-            self._async_tick(take_control=True)
+            if self._override_due(dt_util.now()):
+                await self._async_end_override_with_restore()
+            else:
+                self._async_tick(take_control=True)
         self._notify()
 
     # --- Timeline selection ------------------------------------------------------
@@ -480,6 +537,7 @@ class GroupController:
         Raises KeyError for a Timeline the group does not have."""
         if timeline_id is not None and timeline_id not in self.group.timelines:
             raise KeyError(timeline_id)
+        self._end_override("a Timeline was selected or cleared")
         self.selected_timeline_id = timeline_id
         self.dimmer = DimmerState()
         self._release_holds()
@@ -543,6 +601,10 @@ class GroupController:
             return set()
         now = dt_util.now()
         self._forget_lights()
+        if self._override_due(now) and not self.paused:
+            driven = await self._async_end_override_with_restore()
+            self._notify()
+            return driven
         if self.paused or not self.is_on or self.held_group or self._evaluate(now) is None:
             return set()
         driven = {eid for eid in self.group.lights if eid not in self.held_lights and self._available(eid)}
@@ -551,11 +613,216 @@ class GroupController:
         return driven
 
     async def async_reset(self) -> None:
-        """Hand the group back to the Timeline: Dimmer Reset and every Manual Hold ends,
-        and the Timeline takes control right away when it is driving the group. This
-        is what the Lovelace card's Reset does."""
+        """With a Scene Override running: end it with restore. Otherwise hand the group
+        back to the Timeline: Dimmer Reset and every Manual Hold ends, and the Timeline
+        takes control right away when it is driving the group. This is what the Lovelace
+        card's Reset does."""
+        if self.override is not None:
+            if self._driving():
+                await self._async_end_override_with_restore()
+            else:
+                # Paused or previewing: nothing is sent until then, so the restore is
+                # due at once and runs when the Pause or Preview ends.
+                self.override = replace(self.override, until=dt_util.now())
+                self._cancel_override_timer()
+            self._notify()
+            return
         self.dimmer = DimmerState()
         await self.async_release_hold()
+
+    # --- Scene Override (apply_scene; engine/override.py) ---------------------------------
+
+    def scene_id_for(self, reference: str) -> str:
+        """The id of the group's Scene named or identified by `reference`."""
+        if reference in self.group.scenes:
+            return reference
+        for scene in self.group.scenes.values():
+            if scene.name.casefold() == reference.casefold():
+                return scene.id
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="unknown_scene",
+            translation_placeholders={"scene": reference, "group": self.group.name},
+        )
+
+    async def async_apply_scene(
+        self,
+        scene_id: str,
+        duration_s: float,
+        transition_s: float,
+        return_transition_s: float,
+        context: Context | None = None,
+    ) -> None:
+        """Show a Scene on every light for `duration_s`, then restore (Scene Override).
+        While one runs, calling again replaces the Scene and restarts the timer; the
+        snapshot of the first call is kept. Raises KeyError for an unknown Scene."""
+        if scene_id not in self.group.scenes:
+            raise KeyError(scene_id)
+        now = dt_util.now()
+        until = override_engine.end_time(now, duration_s)
+        self._evaluate(now)
+        if self.override is None:
+            self.override = override_engine.OverrideSnapshot(
+                scene_id=scene_id,
+                until=until,
+                return_transition=return_transition_s,
+                was_on=self.is_on,
+                dimmer_position=self.dimmer.position,
+                held_group=self.held_group,
+                held_lights=tuple(sorted(self.held_lights)),
+                hold_cause=self.hold_cause,
+                held_light_causes=dict(self.held_light_causes),
+                saved=self._saved_states(),
+            )
+            # Manual Holds end and the Dimmer Level goes neutral, so the Scene shows as
+            # authored; a group that was off is switched on for the duration.
+            self.is_on = True
+            self.dimmer = DimmerState()
+            self._release_holds()
+        else:
+            self.override = replace(
+                self.override, scene_id=scene_id, until=until, return_transition=return_transition_s
+            )
+        self._schedule_override_timer()
+        if self._driving():
+            await self._async_apply_now(now, transition_s, context=context)
+        self._notify()
+
+    def _override_due(self, now: datetime) -> bool:
+        return self.override is not None and override_engine.is_due(self.override.until, now)
+
+    def _driving(self) -> bool:
+        """The Timeline (or a Scene Override) may send commands to the lights now."""
+        return self._started and self.is_on and not self.paused and not self.previewing
+
+    def _saved_states(self) -> dict[str, LightSetting]:
+        """Each reachable member light's state as it is now (for a restore)."""
+        saved: dict[str, LightSetting] = {}
+        for eid in self.group.lights:
+            state = self.hass.states.get(eid)
+            if state is not None and self._available(eid):
+                saved[eid] = self._observed(state)
+        return saved
+
+    def _scene_lights(self, scene_id: str) -> dict[str, LightSetting]:
+        """Resolved Light Settings of the group's lights for one Scene (limited to what
+        each light can show, as for any Scene)."""
+        scene = self.group.scenes.get(scene_id)
+        if scene is None:
+            return {}
+        return {
+            eid: scene_engine.resolve_light_setting(scene, eid, self._runtime.capabilities(eid))
+            for eid in self.group.lights
+        }
+
+    def _end_override(self, reason: str) -> None:
+        """End the Scene Override without restore: whoever acted last wins."""
+        if self.override is None:
+            return
+        _LOGGER.debug("%s: Scene Override ended without restore: %s", self.group.id, reason)
+        self.override = None
+        self._cancel_override_timer()
+
+    def _end_override_of_deleted_scene(self) -> None:
+        assert self.override is not None
+        scene = self.group.scenes.get(self.override.scene_id)
+        name = scene.name if scene is not None else self.override.scene_id
+        _LOGGER.info(
+            "Keyframe Lights: %s: applied Scene %s was deleted, its override ended without restore",
+            self.group.name,
+            name,
+        )
+        self._end_override("the applied Scene was deleted")
+
+    def _schedule_override_timer(self) -> None:
+        self._cancel_override_timer()
+        if self.override is None:
+            return
+        self._override_unsub = async_track_point_in_utc_time(
+            self.hass, self._async_override_timer, dt_util.as_utc(self.override.until)
+        )
+
+    def _cancel_override_timer(self) -> None:
+        if self._override_unsub is not None:
+            self._override_unsub()
+            self._override_unsub = None
+
+    @callback
+    def _async_override_timer(self, _now: datetime) -> None:
+        self._override_unsub = None
+        if self.override is None or not self._started:
+            return
+        if not self._override_due(dt_util.now()):
+            self._schedule_override_timer()
+            return
+        if self._driving():
+            self._track(self._async_end_override_with_restore())
+        # Paused or previewing: the restore runs when that ends (resume / Preview end).
+
+    @callback
+    def _async_resume_override(self) -> None:
+        """After a restart: a Scene Override whose end passed is restored at once; one
+        still running is re-applied and its timer goes on."""
+        if self.override is None:
+            return
+        now = dt_util.now()
+        if self._override_due(now):
+            if self._driving():
+                self._track(self._async_end_override_with_restore())
+            return
+        self._schedule_override_timer()
+        if self._driving():
+            self._evaluate(now)
+            self._track(self._async_apply_now(now, IMMEDIATE_TRANSITION_S))
+
+    async def _async_end_override_with_restore(self) -> set[str]:
+        """End the Scene Override and put everything back as it was when it started:
+        Timeline followers rejoin the Timeline at its frame for now, held lights get their
+        saved states back and are held again, Dimmer Level and a group that was off are
+        restored. Returns the lights sent a command."""
+        snapshot = self.override
+        if snapshot is None:
+            return set()
+        self.override = None
+        self._cancel_override_timer()
+        self._cancel_stagger()
+        members = tuple(self.group.lights)
+        available = frozenset(eid for eid in members if self._available(eid))
+        plan = override_engine.plan_restore(snapshot, members, available)
+        self._forget_lights()
+        self.dimmer = DimmerState(position=snapshot.dimmer_position)
+        transition = snapshot.return_transition
+        if not snapshot.was_on:
+            self.is_on = False
+            self._release_holds()
+            commands = [self._command(eid, OFF, transition) for eid in plan.switch_off]
+            await self._async_send_now(commands, transition)
+            self._notify()
+            return {command.entity_id for command in commands}
+
+        self.is_on = True
+        held_lights = set(snapshot.held_lights) & set(members)
+        self.held_group = snapshot.held_group
+        self.hold_cause = snapshot.hold_cause if snapshot.held_group else None
+        self.held_lights = held_lights
+        self.held_light_causes = {
+            eid: record for eid, record in snapshot.held_light_causes.items() if eid in held_lights
+        }
+        self._deferred_restore = {eid: snapshot.saved[eid] for eid in plan.deferred if eid in snapshot.saved}
+        now = dt_util.now()
+        frame = self._evaluate(now)
+        commands: list[_Command] = []
+        for eid, setting in plan.saved.items():
+            commands.append(self._command(eid, setting, transition))
+        if frame is not None:
+            caps = {eid: self._runtime.capabilities(eid) for eid in members}
+            timeline = dimmer_engine.apply_dimmer(frame, self.dimmer, self.group, caps).lights
+            for eid in plan.timeline:
+                if (target := timeline.get(eid)) is not None:
+                    commands.append(self._command(eid, target, transition))
+        await self._async_send_now(commands, transition)
+        self._notify()
+        return {command.entity_id for command in commands}
 
     async def async_release_hold(self, entity_id: str | None = None) -> None:
         """End the group's Manual Hold (or only that light's): the Timeline takes control
@@ -644,6 +911,14 @@ class GroupController:
         self._last_arrival = key
         if not previous.keyframe.reset_dimmer:
             return False
+        if self.override is not None:
+            # A Scene Override is not ended by a keyframe, and its Dimmer Level is neutral anyway.
+            _LOGGER.debug(
+                "%s: keyframe %s does not reset the dimmer during a Scene Override",
+                self.group.id,
+                previous.keyframe.id,
+            )
+            return False
         _LOGGER.debug("%s: keyframe %s resets the dimmer", self.group.id, previous.keyframe.id)
         self.dimmer = DimmerState()
         self._release_holds()
@@ -658,7 +933,7 @@ class GroupController:
         if key == self._last_auto_on:
             return False
         self._last_auto_on = key
-        if self.is_on:
+        if self.is_on or self.override is not None:  # a Scene Override keeps the group on
             return False
         _LOGGER.debug("%s: Auto On for keyframe %s", self.group.id, segment.next.keyframe.id)
         self.is_on = True
@@ -677,6 +952,13 @@ class GroupController:
         frame = self.frame
         if frame is None:
             return None
+        if self.override is not None:
+            # A Scene Override drives the lights (neutral Dimmer Level, no Fades).
+            return (
+                replace(frame, lights=self._scene_lights(self.override.scene_id)),
+                float(self.group.update_interval_s),
+                False,
+            )
         segment = frame.segment
         # The dimmer's result is limited to what each light can show, so what we send
         # is what it reports back (otherwise: a false Manual Change).
@@ -884,10 +1166,12 @@ class GroupController:
         self.held_lights.clear()
         self.hold_cause = None
         self.held_light_causes.clear()
+        self._deferred_restore.clear()
 
     def _release_light(self, eid: str) -> None:
         self.held_lights.discard(eid)
         self.held_light_causes.pop(eid, None)
+        self._deferred_restore.pop(eid, None)
 
     @callback
     def _async_member_changed(self, event: Event[EventStateChangedData]) -> None:
@@ -975,6 +1259,7 @@ class GroupController:
         handled."""
         if any(self._light_state(eid) == STATE_ON for eid in self.group.lights):
             return False
+        self._end_override("the Light Group was switched off from outside")
         self.is_on = False
         self._release_holds()
         self._cancel_stagger()
@@ -1054,6 +1339,7 @@ class GroupController:
     def _async_manual_change(self, eid: str) -> None:
         policy = self.group.hold_policy
         _LOGGER.debug("%s: Manual Change on %s (%s)", self.group.id, eid, policy)
+        self._end_override("a Manual Change on a member light")  # the Hold Policy reacts as usual
         if policy == HoldPolicy.ENFORCE:
             now = dt_util.now()
             self._evaluate(now)
@@ -1097,6 +1383,18 @@ class GroupController:
     @callback
     def _async_light_returned(self, eid: str) -> None:
         """A light came back from unavailable: it rejoins the Timeline without Manual Hold."""
+        if (setting := self._deferred_restore.pop(eid, None)) is not None:
+            # Held when a Scene Override ended while it was unavailable: its saved state is
+            # sent now, and it stays on Manual Hold. Not sent if the group went off meanwhile.
+            self._forget_light(eid)
+            if self._driving():
+                self._track(
+                    self._async_send_now(
+                        [self._command(eid, setting, IMMEDIATE_TRANSITION_S)], IMMEDIATE_TRANSITION_S
+                    )
+                )
+            self._notify()
+            return
         self._forget_light(eid)
         self._release_light(eid)
         if self.is_on and not self.paused and not self.held_group and not self.previewing:
