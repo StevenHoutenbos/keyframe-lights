@@ -7,6 +7,8 @@ perceptual Blends and Fades, and a dimmer that works alongside it.
 Everything is set up in a **Keyframe Lights** sidebar panel. Each Light Group also gets a normal
 light entity (its Group Light), so wall switches, voice assistants and automations keep working.
 
+![The Timeline editor: keyframes over 24 hours and the resulting colour of each light](https://raw.githubusercontent.com/StevenHoutenbos/keyframe-lights/main/docs/images/timeline-editor.png)
+
 ## Install
 
 Requires Home Assistant 2025.10 or newer (tested with 2026.2 and 2026.10).
@@ -78,6 +80,8 @@ The words below are the ones the panel uses.
   one. The Group Light's `manual_hold_until` attribute shows when the group is back on its own.
 
 ### Dashboard card
+
+![Two dashboard cards: one running a Scene Override, one on Manual Hold](https://raw.githubusercontent.com/StevenHoutenbos/keyframe-lights/main/docs/images/dashboard-card.png)
 
 Add **Keyframe Lights** from the card picker, or in YAML:
 
