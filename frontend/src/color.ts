@@ -131,6 +131,12 @@ export function blendRgb(a: RGB, b: RGB, t: number): RGB {
   return mixed.map((c) => Math.min(255, Math.round((c * target) / peak))) as RGB;
 }
 
+/** Whether light text reads better than dark text on this colour. */
+export function isDark(rgb: RGB): boolean {
+  const y = mul(RGB_TO_XYZ, toLinear(rgb))[1];
+  return 1.05 / (y + 0.05) > (y + 0.05) / 0.0571;
+}
+
 /** Colour on screen: scaled by brightness in linear light. */
 export function displayRgb(on: boolean, brightness: number, kelvin: number | null, rgb: RGB | null): RGB {
   if (!on || brightness <= 0) return [0, 0, 0];

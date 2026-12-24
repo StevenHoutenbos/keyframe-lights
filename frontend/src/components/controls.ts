@@ -5,7 +5,7 @@ import { icon, mdiRestore, mdiWeatherSunny } from "../icons";
 import { sharedStyles } from "../styles";
 import type { Direction, SunEventKind } from "../types";
 import { define, SUN_EVENT_LABELS, dateFromDayOfYear, dayOfYear, formatDate, formatOffset, hexToRgb, parseClock, rgbToHex } from "../util";
-import { kelvinToRgb } from "../color";
+import { isDark, kelvinToRgb } from "../color";
 import { ALL, anchorKey, level, lightName, store, type Key, type LightRef } from "../store";
 import { StoreElement } from "../store-element";
 
@@ -33,6 +33,7 @@ export class KlLightBar extends StoreElement {
       .fill { position: absolute; inset: 0 auto 0 0; background: var(--c); }
       .txt { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 14px; pointer-events: none; font-weight: 500; }
       .txt.over { color: #1b1206; clip-path: inset(0 calc(100% - var(--p)) 0 0); }
+      .txt.over.light { color: #fff; }
       .txt .v { font-variant-numeric: tabular-nums; flex: none; }
       input.level { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; touch-action: pan-y; }
       .bar:focus-within:has(:focus-visible) { outline: 2px solid var(--kl-primary); outline-offset: 2px; }
@@ -51,18 +52,19 @@ export class KlLightBar extends StoreElement {
     const l = store.look(this.ref, scene);
     const v = Math.round(level(l));
     const name = this.ref === ALL ? "All lights" : lightName(this.ref);
+    const colour = hue(this.ref, this.sceneId);
     const value = v ? `${v}%` : "Off";
     const caps = store.caps(this.ref);
     const text = html`<span class="ellipsis">${name}</span><span class="v">${value}</span>`;
     const opens = caps.color || caps.color_temp || store.isOwn(this.ref, scene);
-    return html`<div class="line" style="--c: rgb(${hue(this.ref, this.sceneId).join(" ")}); --p: ${v}%">
+    return html`<div class="line" style="--c: rgb(${colour.join(" ")}); --p: ${v}%">
       ${opens
         ? html`<button class="dot ${v ? "" : "off"}" title="Colour" aria-label="Colour of ${name} in ${scene.name}" aria-expanded=${this.open} @click=${() => this.dispatchEvent(new CustomEvent("colour"))}><i></i></button>`
         : html`<span class="dot ${v ? "" : "off"}"><i></i></span>`}
       <div class="bar">
         <div class="fill" style="width:${v}%"></div>
         <div class="txt">${text}</div>
-        <div class="txt over" aria-hidden="true">${text}</div>
+        <div class="txt over ${isDark(colour) ? "light" : ""}" aria-hidden="true">${text}</div>
         <input class="level" type="range" min="0" max="100" .value=${String(v)} aria-label="${name} brightness in ${scene.name}" aria-valuetext=${value}
           @input=${(e: Event) => store.setBrightness(this.ref, Number((e.target as HTMLInputElement).value), this.sceneId)} />
       </div>

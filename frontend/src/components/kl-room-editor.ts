@@ -232,7 +232,10 @@ export class KlRoomEditor extends StoreElement {
     return this._open === ref ? html`<div class="tray rise"><kl-colour-tray .ref=${ref} .sceneId=${store.scene.id}></kl-colour-tray></div>` : nothing;
   }
   private _issues() {
-    const other = store.otherIssues.map((i) => html`<div class="issue ${isError(i) ? "error" : "warning"}">${icon(mdiAlert, 18)}<span style="flex:1;min-height:40px;display:flex;align-items:center">${i.message}</span></div>`);
+    const other = store.otherIssues.filter(isError).map((i) => html`<div class="issue error">${icon(mdiAlert, 18)}<span style="flex:1;min-height:40px;display:flex;align-items:center">${i.message}</span></div>`);
+    // Warnings change nothing about saving: only those of the Scene on screen, together and quiet.
+    const hints = store.otherIssues.filter((i) => !isError(i) && (!i.scene_id || i.scene_id === store.scene.id));
+    if (hints.length) other.push(html`<ul class="small muted" style="margin:0;padding-left:18px">${hints.map((i) => html`<li>${i.message}</li>`)}</ul>`);
     const overlaps = store.overlaps.map((i) => {
       const [a, b] = i.keyframe_ids.map((id) => store.group.scenes[store.timeline.keyframes.find((k) => k.id === id)!.scene_id].name);
       return html`<div class="issue warning">${icon(mdiAlert, 18)}<span style="flex:1">On some days of the year ${b} would come before ${a}.</span>
