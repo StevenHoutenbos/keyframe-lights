@@ -394,7 +394,11 @@ export const sharedStyles = css`
   input[type="text"]:hover, input[type="number"]:hover, input[type="time"]:hover, select:hover { background-color: var(--fill-2); }
   input:focus, select:focus { border: 0; }
   input:focus-visible, select:focus-visible { outline: 2px solid var(--kl-primary); outline-offset: 1px; }
-  input[type="time"] { color-scheme: inherit; font-variant-numeric: tabular-nums; }
+  /* Safari on iPhone sizes its own time control past the field; without its appearance it behaves like the others. */
+  input[type="time"] { appearance: none; -webkit-appearance: none; box-sizing: border-box; display: inline-flex; align-items: center; max-width: 100%; color-scheme: inherit; font-variant-numeric: tabular-nums; }
+  input[type="time"]::-webkit-date-and-time-value { text-align: left; margin: 0; }
+  /* Below 16px, Safari on iPhone zooms the page in when a field gets focus. */
+  @media (pointer: coarse) { input[type="text"], input[type="number"], input[type="time"], select { font-size: 16px; } }
   input[type="time"]::-webkit-calendar-picker-indicator { opacity: 0.5; margin-inline-start: 0; }
   select {
     appearance: none; padding-right: 32px; text-overflow: ellipsis;

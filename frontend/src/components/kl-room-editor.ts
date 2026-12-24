@@ -32,13 +32,13 @@ export class KlRoomEditor extends StoreElement {
       .title { align-self: start; min-width: 0; }
       .head { display: flex; align-items: center; margin-left: -8px; }
       .head input { font-size: 22px; font-weight: 500; background: transparent; padding: 0 8px; width: auto; min-width: 60px; max-width: 100%; field-sizing: content; text-overflow: ellipsis; }
-      .swap { position: relative; flex: none; width: 32px; height: 40px; display: grid; place-items: center; color: var(--kl-text-2); border-radius: var(--r); }
+      .swap { position: relative; flex: none; width: 32px; height: 40px; display: grid; place-items: center; color: var(--kl-text-2); border-radius: var(--r); overflow: hidden; }
       .swap:hover { background: var(--fill); }
       .swap select { position: absolute; inset: 0; padding: 0; opacity: 0; }
       .swap:focus-within { outline: 2px solid var(--kl-primary); }
       .sub { display: flex; gap: 6px; align-items: center; min-height: 20px; }
       .lane { position: relative; height: 72px; user-select: none; cursor: copy; }
-      .pill { position: absolute; top: 0; height: 44px; transform: translateX(-50%); display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 0 6px; border: 0; border-radius: var(--r); background: linear-gradient(var(--fill), var(--fill)), var(--kl-card); cursor: grab; touch-action: none; line-height: 1.3; }
+      .pill { position: absolute; top: 0; height: 44px; transform: translateX(-50%); display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 0 4px; border: 0; border-radius: var(--r); background: linear-gradient(var(--fill), var(--fill)), var(--kl-card); cursor: grab; touch-action: none; line-height: 1.3; }
       .pill:hover { background: linear-gradient(var(--fill-2), var(--fill-2)), var(--kl-card); }
       .pill b { font-weight: 500; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .pill span { font-size: 12px; color: var(--kl-text-2); display: flex; gap: 3px; align-items: center; font-variant-numeric: tabular-nums; }

@@ -130,7 +130,8 @@ export class KlAnchorFields extends StoreElement {
     css`
       :host { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: end; min-width: 0; }
       .pair { display: flex; gap: 6px; }
-      .pair input { flex: 0 1 72px; }
+      .pair input { flex: 0 0 52px; padding: 0 8px; }
+      .pair select { padding: 0 24px 0 10px; background-position: right 8px center; }
     `,
   ];
   protected override render() {

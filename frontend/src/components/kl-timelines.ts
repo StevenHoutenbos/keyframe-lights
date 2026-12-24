@@ -34,8 +34,8 @@ export class KlTimelines extends StoreElement {
       .narrow .d { flex: 1; width: auto; height: 44px; }
       .list { display: flex; flex-direction: column; gap: 12px; }
       .foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-      .foot label { display: flex; align-items: center; gap: 8px; }
-      .foot select { width: auto; }
+      .foot label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; max-width: 100%; }
+      .foot select { width: auto; max-width: 100%; }
     `,
   ];
   protected override render() {

@@ -31,7 +31,8 @@ export class KlHouseView extends StoreElement {
       .ruler b { position: absolute; bottom: 5px; transform: translateX(-50%); background: var(--kl-error); color: #fff; font-weight: 500; border-radius: 8px; padding: 0 6px; }
       .room { display: contents; }
       .name { padding-top: 34px; display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
-      .narrow .name { flex-direction: row; align-items: center; padding: 16px 0 4px; gap: 0 8px; }
+      .narrow .name { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 16px 0 4px; gap: 0 8px; }
+      .narrow .name > * { max-width: 100%; }
       .open { display: flex; align-items: center; gap: 2px; border: 0; background: none; padding: 0; min-height: 28px; font-size: 16px; font-weight: 500; cursor: pointer; text-align: left; max-width: 100%; }
       .open .icon { color: var(--kl-text-2); transition: transform 0.15s; }
       .open:hover .icon { transform: translateX(3px); }
@@ -55,7 +56,7 @@ export class KlHouseView extends StoreElement {
       .panel { position: sticky; bottom: 16px; z-index: 4; margin-top: 16px; background: var(--kl-card); border: 1px solid var(--kl-divider); border-radius: var(--kl-radius); padding: 16px 20px 20px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 8px 32px rgb(0 0 0 / 0.28); }
       .panel.n { padding: 12px; }
       .head { display: flex; align-items: center; gap: 4px; }
-      .fields { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 3fr) auto; gap: 14px 24px; align-items: end; }
+      .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 14px 24px; align-items: end; }
       .n .fields { grid-template-columns: minmax(0, 1fr); }
       .looks { display: flex; gap: 8px; }
       .looks button { color: var(--kl-text); }
