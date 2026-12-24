@@ -157,9 +157,9 @@ export class KlAnchorFields extends StoreElement {
       ${mixed
         ? html`<span class="small muted">Drag one to move them together.</span>`
         : sun
-          ? html`<div class="field"><span class="label">Offset</span><div class="pair">
+          ? html`<div class="field"><span class="label">Offset in minutes</span><div class="pair">
               <input type="number" min="0" step="5" aria-label="Minutes" .value=${String(Math.abs(sun.offset_minutes))} @change=${(e: Event) => off(Number(val(e)), after)} />
-              <select aria-label="Before or after" @change=${(e: Event) => off(Math.abs(sun.offset_minutes), val(e) === "after")}><option value="after" .selected=${after}>min after</option><option value="before" .selected=${!after}>min before</option></select></div></div>`
+              <select aria-label="Before or after" @change=${(e: Event) => off(Math.abs(sun.offset_minutes), val(e) === "after")}><option value="after" .selected=${after}>after</option><option value="before" .selected=${!after}>before</option></select></div></div>`
           : html`<label class="field"><span class="label">Time</span><input type="time" .value=${kf.clock_time ?? ""} @change=${(e: Event) => { const m = parseClock(val(e)); if (m !== null) store.setTime(this.keys, m); }} /></label>`}`;
   }
 }
@@ -258,3 +258,63 @@ export function drag(e: PointerEvent, move: (e: PointerEvent) => void, end?: () 
   el.addEventListener("pointercancel", up);
 }
 
+const HOLD_MS = 300;
+/** A finger holds something to move it; the page must not scroll along. */
+let held = false;
+/** Scrolling can only be stopped by a listener that was there before the touch began, so views call this once. */
+export function keepStillWhileHeld(view: HTMLElement) {
+  view.addEventListener("touchmove", (e) => held && e.cancelable && e.preventDefault(), { passive: false });
+  // Android opens a menu on a long press, which would end the drag.
+  view.addEventListener("contextmenu", (e) => held && e.preventDefault());
+}
+
+/**
+ * Pick something up and move it. With a mouse: press and drag. With a finger: press and hold first, so that a tap
+ * only selects and a swipe scrolls. `begin` runs once, when it is picked up, and returns what to do with the distance
+ * moved since then.
+ */
+export function pickUp(e: PointerEvent, begin: () => (dx: number, dy: number) => void) {
+  if (e.button) return;
+  const el = e.currentTarget as Element;
+  const touch = e.pointerType === "touch";
+  let [x0, y0] = [e.clientX, e.clientY];
+  let move: ((dx: number, dy: number) => void) | undefined;
+  let gone = false;
+  let steady = touch;
+  const start = () => {
+    move = begin();
+    if (!touch) return;
+    held = true;
+    el.classList.add("held");
+    // The Home Assistant app turns this into a tap you can feel.
+    window.dispatchEvent(new CustomEvent("haptic", { detail: "medium" }));
+  };
+  const timer = touch ? setTimeout(start, HOLD_MS) : undefined;
+  drag(
+    e,
+    (ev) => {
+      if (gone) return;
+      const [dx, dy] = [ev.clientX - x0, ev.clientY - y0];
+      if (move) {
+        // On a phone one pixel is minutes: a finger that only trembles must not move anything.
+        if (steady && Math.hypot(dx, dy) < 6) return;
+        if (steady) [steady, x0, y0] = [false, ev.clientX, ev.clientY];
+        return move(ev.clientX - x0, ev.clientY - y0);
+      }
+      if (Math.hypot(dx, dy) < (touch ? 8 : 5)) return;
+      if (touch) {
+        gone = true;
+        clearTimeout(timer);
+        if (Math.abs(dx) > Math.abs(dy)) store.say("Hold a keyframe, then drag it");
+        return;
+      }
+      [x0, y0] = [ev.clientX, ev.clientY];
+      start();
+    },
+    () => {
+      clearTimeout(timer);
+      held = false;
+      el.classList.remove("held");
+    },
+  );
+}

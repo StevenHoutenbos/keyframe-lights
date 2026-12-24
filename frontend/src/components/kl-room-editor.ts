@@ -10,7 +10,7 @@ import { sharedStyles } from "../styles";
 import type { EasingPreset } from "../types";
 import { define, isError, EASING_LABELS, cssRgb, formatClock, parseClock } from "../util";
 import { kelvinToRgb } from "../color";
-import { drag, sunIcon, sharedNote, spread, sunLabel, transitionField } from "./controls";
+import { keepStillWhileHeld, pickUp, sharedNote, spread, sunIcon, sunLabel, transitionField } from "./controls";
 import "./kl-year-chart";
 import { ALL, keyOf, level, lightName, store } from "../store";
 import { StoreElement } from "../store-element";
@@ -18,6 +18,10 @@ import { StoreElement } from "../store-element";
 const ROW = 44;
 
 export class KlRoomEditor extends StoreElement {
+  constructor() {
+    super();
+    keepStillWhileHeld(this);
+  }
   @state() private _w = 700;
   @state() private _open = "";
   @state() private _ghost: number | null = null;
@@ -38,7 +42,7 @@ export class KlRoomEditor extends StoreElement {
       .swap:focus-within { outline: 2px solid var(--kl-primary); }
       .sub { display: flex; gap: 6px; align-items: center; min-height: 20px; }
       .lane { position: relative; height: 72px; user-select: none; cursor: copy; }
-      .pill { position: absolute; top: 0; height: 44px; transform: translateX(-50%); display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 0 4px; border: 0; border-radius: var(--r); background: linear-gradient(var(--fill), var(--fill)), var(--kl-card); cursor: grab; touch-action: none; line-height: 1.3; }
+      .pill { position: absolute; top: 0; height: 44px; transform: translateX(-50%); display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 0 4px; border: 0; border-radius: var(--r); background: linear-gradient(var(--fill), var(--fill)), var(--kl-card); cursor: grab; touch-action: pan-y; line-height: 1.3; }
       .pill:hover { background: linear-gradient(var(--fill-2), var(--fill-2)), var(--kl-card); }
       .pill b { font-weight: 500; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .pill span { font-size: 12px; color: var(--kl-text-2); display: flex; gap: 3px; align-items: center; font-variant-numeric: tabular-nums; }
@@ -62,7 +66,8 @@ export class KlRoomEditor extends StoreElement {
       .strip .kf { stroke: #fff; opacity: 0.2; }
       .strip .kf.sel { stroke: var(--kl-primary); stroke-width: 2; opacity: 1; }
       .strip .nowline { stroke: var(--kl-error); stroke-width: 2; }
-      .pt { cursor: ns-resize; touch-action: none; }
+      .pt { cursor: ns-resize; touch-action: pan-y; }
+      .pt.held .dot { r: 9px; }
       .pt .hit { fill: transparent; }
       .pt .dot { fill: #fff; opacity: 0.75; transition: r 0.1s; }
       .pt.sel .dot { opacity: 1; stroke: var(--accent); stroke-width: 3; }
@@ -133,7 +138,7 @@ export class KlRoomEditor extends StoreElement {
       ${kfs.map((k, i) => {
         const name = store.group.scenes[k.scene_id].name;
         return html`<button class="pill ${bad.has(k.id) ? "warn" : ""}" style="left:${lx[i]}px;width:${pw - 4}px" aria-pressed=${k.id === store.kf.id}
-          aria-label="${name}, ${formatClock(store.at(k))}. Arrow keys move it by 5 minutes" title="${name}${k.sun ? `, ${sunLabel(k)}` : ""}. Drag to move"
+          data-time=${formatClock(store.at(k))} aria-label="${name}, ${formatClock(store.at(k))}. Arrow keys move it by 5 minutes" title="${name}${k.sun ? `, ${sunLabel(k)}` : ""}. Drag to move"
           @keydown=${(e: KeyboardEvent) => {
             const d = e.key === "ArrowLeft" ? -5 : e.key === "ArrowRight" ? 5 : 0;
             if (d) (e.preventDefault(), store.set({ kfId: k.id }), store.move([keyOf(store.groupId, k.id)], d));
@@ -141,14 +146,10 @@ export class KlRoomEditor extends StoreElement {
           }}
           @click=${() => store.set({ kfId: k.id })}
           @pointerdown=${(e: PointerEvent) => {
-            const x0 = e.clientX;
-            const move = store.startMove([keyOf(store.groupId, k.id)]);
-            let moving = false;
-            drag(e, (ev) => {
-              moving ||= Math.abs(ev.clientX - x0) > 4;
-              if (!moving) return;
-              if (store.kfId !== k.id) store.set({ kfId: k.id });
-              move(((ev.clientX - x0) / this._w) * 1440);
+            pickUp(e, () => {
+              store.set({ kfId: k.id });
+              const move = store.startMove([keyOf(store.groupId, k.id)]);
+              return (dx) => move((dx / this._w) * 1440);
             });
           }}>${n ? nothing : html`<b>${name}</b>`}<span>${n ? nothing : sunIcon(k, 12)}${formatClock(store.at(k))}</span></button>`;
       })}
@@ -200,9 +201,8 @@ export class KlRoomEditor extends StoreElement {
     return svg`<g class="pt ${k.id === store.kf.id ? "sel" : ""}" @click=${(e: Event) => e.stopPropagation()}
       @pointerdown=${(e: PointerEvent) => {
         store.set({ kfId: k.id });
-        const y0 = e.clientY;
         // Finer than the strip is tall: 150 px is the full range.
-        drag(e, (ev) => Math.abs(ev.clientY - y0) > 2 && store.setBrightness(id, Math.round(Math.max(0, Math.min(100, v - ((ev.clientY - y0) / 150) * 100))), k.scene_id));
+        pickUp(e, () => (_dx, dy) => store.setBrightness(id, Math.round(Math.max(0, Math.min(100, v - (dy / 150) * 100))), k.scene_id));
       }}>
       <title>${lightName(id)}, ${formatClock(store.at(k))}: ${v ? `${Math.round(v)}%` : "off"}. Drag up or down</title>
       <circle class="hit" cx=${x} cy=${y(v)} r="12" /><circle class="dot" cx=${x} cy=${y(v)} r=${k.id === store.kf.id ? 6 : 3.5} /></g>`;

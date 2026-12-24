@@ -410,6 +410,10 @@ export const sharedStyles = css`
   input[type="range"]::-webkit-slider-thumb { appearance: none; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); border: 3px solid var(--kl-card); box-shadow: 0 0 0 1px var(--fill-2); }
   input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); border: 3px solid var(--kl-card); }
   input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+  .pill, .pt { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+  /* Held by a finger: lifted, with its time above the fingertip. */
+  .pill.held { z-index: 3; box-shadow: 0 0 0 4px var(--tint), 0 6px 16px rgb(0 0 0 / 0.35); }
+  .pill.held::before { content: attr(data-time); position: absolute; bottom: calc(100% + 14px); left: 50%; transform: translateX(-50%); padding: 6px 12px; border-radius: var(--r); background: var(--accent); color: #fff; font-size: 18px; font-weight: 500; line-height: 1.2; font-variant-numeric: tabular-nums; pointer-events: none; }
   .issue { border-radius: var(--r); padding: 8px 8px 8px 14px; align-items: center; font-size: 14px; }
 
   @keyframes rise { from { opacity: 0; transform: translateY(8px); } }

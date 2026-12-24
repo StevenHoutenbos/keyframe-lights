@@ -47,24 +47,21 @@ Below 870 px the page sets `narrow`, as Home Assistant does. The toolbar then sh
 
 ```
 src/
-  keyframe-lights-panel.ts   root element: loading, status subscription, draft/Save/Discard, in-panel dialogs and toasts
+  keyframe-lights-panel.ts   root element: header, room tabs, notices, messages
+  store.ts                   all state: saved and edited Config, undo, selection, status, Save, Show on lights, Play day
+  store-element.ts           base element that re-renders on store changes
   api.ts                     WebSocket command wrappers
   types.ts                   wire types mirroring engine/model.py to_dict shapes
-  preview.ts                 Preview on lights: one Preview per Light Group, Scene preview controllers
-  bulk-edit.ts               framework-free bulk edit logic: Anchor matching, absolute/relative light values, Scene copies
+  engine.ts, color.ts        port of the Python engine for instant drawing (docs/adr/0003)
   defaults.ts, util.ts, styles.ts, icons.ts
   components/
-    kl-groups-view.ts        Light Groups list with live status
-    kl-group-editor.ts       tabs + validation summary for the draft Light Group
-    kl-group-settings.ts     name, member lights, Hold Policy, update interval
-    kl-scene-library.ts      Scenes, Scene Default, per-light Light Settings, Capture
-    kl-light-setting-editor.ts
-    kl-house-view.ts         Whole house: every group's Active Timeline, multi-selection, drag, drafts, Save all
-    kl-bulk-edit-panel.ts    bulk edit of a multi-selection (form, notes, shared Scenes, Apply/Undo, Preview on lights)
-    kl-timeline-editor.ts    Timelines/weekdays, date slider, evaluate (debounced), keyframe add/sort
-    kl-play-day.ts           "Play day": plays the Timeline for the chosen date on the real lights, 24 h in 60 s
-    kl-timeline-track.ts     24 h track: Yearly Span bands, draggable Clock Keyframes, colour strips, playhead
-    kl-keyframe-inspector.ts all keyframe fields
+    kl-house-view.ts         Whole house: every group's Timeline, changing keyframes of several rooms together
+    kl-room-editor.ts        one Light Group: keyframes, light rows, the selected keyframe
+    kl-settings-page.ts      settings of a Light Group
+    kl-setup-page.ts         New Light Group
+    kl-timelines.ts          Timelines and their weekdays
+    kl-year-chart.ts         a Solar Keyframe's time through the year
+    controls.ts              light bar, colour tray, Anchor fields, day picker, dragging
 dev/                         mock backend + sample data (not bundled)
 test/                        vitest unit tests (not bundled)
 ```
@@ -72,12 +69,8 @@ test/                        vitest unit tests (not bundled)
 ## How the panel behaves
 
 - The panel uses no `ha-*` elements, because a `panel_custom` can't rely on them being loaded. All styling comes from Home Assistant theme variables (`--primary-color`, `--card-background-color`, `--primary-text-color`, `--divider-color`, …) with fallbacks, so light and dark themes both work.
-- You edit a draft copy of a Light Group. Nothing is stored until you press Save (`group/save`).
-- The draft is validated after each change, with a short delay (`validate`). Issues show inline and on the tabs. Save stays disabled while any issue has error severity.
-- If you leave a Light Group with unsaved changes, the panel asks you to confirm in its own dialog. It never uses a browser dialog.
-- The colour strips come from `evaluate`, sent with the unsaved draft. The panel debounces these calls. If the draft can't be evaluated yet (`evaluation_failed`), the panel shows a hint instead of an error.
-- Keyboard:
-  - Tabs: arrow keys.
-  - Clock Keyframe on the track: ←/→ moves 5 min, Shift moves 1 min, PageUp/PageDown move 1 h.
-  - Whole house: the same keys move the whole selection; Enter selects a keyframe, Cmd/Ctrl/Shift+Enter adds or removes it, Esc clears the selection.
-  - Dialogs: Esc cancels.
+- You edit a copy of the whole Config. Nothing is stored until you press Save, which sends only the Light Groups that changed. Unsaved changes survive leaving the panel.
+- Changed groups are validated after a short delay (`validate`). The backend refuses a group with errors on Save; the others are still saved.
+- The day is drawn by the browser's engine at once and corrected by `evaluate`.
+- Moving a keyframe: with a mouse, drag it. With a finger, hold it first (300 ms), then drag; a tap only selects and a swipe scrolls. With the keyboard, ←/→ moves it 5 minutes.
+- Cmd/Ctrl+Z undoes one step.

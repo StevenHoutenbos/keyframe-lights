@@ -8,11 +8,15 @@ import { icon, mdiChevronRight, mdiClose, mdiDelete } from "../icons";
 import { sharedStyles } from "../styles";
 import type { LightGroup } from "../types";
 import { define, isError, cssRgb, formatClock } from "../util";
-import { drag, sunIcon, spread, sunLabel, transitionField } from "./controls";
+import { keepStillWhileHeld, pickUp, spread, sunIcon, sunLabel, transitionField } from "./controls";
 import { dayGradient, keyOf, store, type Key } from "../store";
 import { StoreElement } from "../store-element";
 
 export class KlHouseView extends StoreElement {
+  constructor() {
+    super();
+    keepStillWhileHeld(this);
+  }
   @state() private _w = 800;
   private _ro = new ResizeObserver(([e]) => (this._w = Math.max(200, e.contentRect.width)));
 
@@ -39,7 +43,7 @@ export class KlHouseView extends StoreElement {
       .hold { font-size: 12px; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
       .hold::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--kl-warning); }
       .lane { position: relative; height: 38px; user-select: none; }
-      .pill { position: absolute; top: 0; height: 26px; transform: translateX(-50%); display: flex; gap: 3px; align-items: center; justify-content: center; border: 0; border-radius: 7px; background: none; font-size: 12px; font-variant-numeric: tabular-nums; cursor: grab; touch-action: none; padding: 0; color: var(--kl-text-2); }
+      .pill { position: absolute; top: 0; height: 26px; transform: translateX(-50%); display: flex; gap: 3px; align-items: center; justify-content: center; border: 0; border-radius: 7px; background: none; font-size: 12px; font-variant-numeric: tabular-nums; cursor: grab; touch-action: pan-y; padding: 0; color: var(--kl-text-2); }
       .pill::after { content: ""; position: absolute; inset: -8px 0; }
       .pill:hover { background: var(--fill); color: var(--kl-text); }
       .pill.match { background: var(--tint); color: var(--kl-text); }
@@ -122,7 +126,7 @@ export class KlHouseView extends StoreElement {
             const name = g.scenes[k.scene_id].name;
             const sel = store.picked.has(key);
             return html`<button class="pill ${!sel && matches.has(key) ? "match" : ""}" style="left:${lx[i]}px;width:${pw - 4}px" aria-pressed=${sel}
-              aria-label="${g.name}, ${name}, ${formatClock(at[i])}" title="${name}${k.sun ? `, ${sunLabel(k)}` : ""}. Drag to move, double-click to edit"
+              data-time=${formatClock(at[i])} aria-label="${g.name}, ${name}, ${formatClock(at[i])}" title="${name}${k.sun ? `, ${sunLabel(k)}` : ""}. Drag to move, double-click to edit"
               @click=${(e: MouseEvent) => e.detail < 2 && !this._dragged && this._pick(key, e.shiftKey || e.metaKey || e.ctrlKey)}
               @dblclick=${() => store.openRoom(g.id, k.id)}
               @keydown=${(e: KeyboardEvent) => {
@@ -134,16 +138,11 @@ export class KlHouseView extends StoreElement {
               }}
               @pointerdown=${(e: PointerEvent) => {
                 this._dragged = false;
-                const x0 = e.clientX;
-                let move: ((d: number) => void) | null = null;
-                drag(e, (ev) => {
-                  if (!move) {
-                    if (Math.abs(ev.clientX - x0) < 5) return;
-                    if (!store.picked.has(key)) this._pick(key, false);
-                    this._dragged = true;
-                    move = store.startMove([key, ...[...store.picked].filter((p) => p !== key)]);
-                  }
-                  move(((ev.clientX - x0) / this._w) * 1440);
+                pickUp(e, () => {
+                  if (!store.picked.has(key)) this._pick(key, false);
+                  this._dragged = true;
+                  const move = store.startMove([key, ...[...store.picked].filter((p) => p !== key)]);
+                  return (dx) => move((dx / this._w) * 1440);
                 });
               }}>${n ? nothing : sunIcon(k, 12)}${formatClock(at[i])}</button>`;
           })}
