@@ -152,3 +152,14 @@ automation:
   `npm run dev` serves the panel mock at `/dev/` and the card mock at `/dev/card.html`.
 - A throwaway local Home Assistant with simulated lights for end-to-end testing:
   [docs/dev-setup.md](docs/dev-setup.md).
+
+## License
+
+Copyright (C) 2026 Steven Houtenbos
+
+Keyframe Lights is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License version 3, as published by the Free Software Foundation. It is
+distributed without any warranty. See [LICENSE](LICENSE) for the full text.
+
+The panel and card bundles include third-party software; see
+[THIRD_PARTY_NOTICES.txt](custom_components/keyframe_lights/frontend/THIRD_PARTY_NOTICES.txt).
