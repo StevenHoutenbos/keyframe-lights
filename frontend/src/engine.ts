@@ -1,8 +1,7 @@
 /**
- * A rough stand-in for the Python engine, good enough to make the panel feel
- * real during development: NOAA-style sun positions, Compression, Clamp
- * Window, Yearly Spans, Pinning, linear Blend/Fade with bézier easing, and a
- * simplified validation. Not a reference implementation.
+ * The Timeline engine, in the browser: what the panel draws while you drag, before Home Assistant has answered.
+ * The Python engine (`custom_components/keyframe_lights/engine`) is the reference; the store replaces these
+ * results with its `evaluate` response as soon as that arrives. See docs/adr/0003.
  */
 
 import type {
@@ -12,14 +11,13 @@ import type {
   EvaluateResponse,
   Keyframe,
   LightGroup,
-  LightSetting,
   Location,
   RGB,
   SunSpec,
   Timeline,
-  ValidationIssue,
-} from "../src/types";
-import { formatClock, kelvinToRgb, parseClock } from "../src/util";
+} from "./types";
+import { blendRgb, brightnessToPerceptual, displayRgb, kelvinToRgb, lerp, perceptualToBrightness, rgbToKelvin } from "./color";
+import { formatClock, parseClock } from "./util";
 
 const RAD = Math.PI / 180;
 const DAY_MS = 86_400_000;
@@ -172,28 +170,37 @@ export function yearlySpan(kf: Keyframe, year: number, loc: Location): [number, 
 
 // --- placing keyframes ------------------------------------------------------------------
 
-interface Placed {
+export interface Placed {
   kf: Keyframe;
   minute: number;
   pinned: boolean;
 }
 
+/**
+ * Times of a Timeline's keyframes on a day. Pinning: a Solar Keyframe that would cross a neighbour is held one
+ * minute next to it; Clock Keyframes never move, and midnight is a neighbour on both ends.
+ */
 export function resolveKeyframes(timeline: Timeline, date: string, loc: Location): Placed[] {
   const placed: Placed[] = [];
   for (const kf of timeline.keyframes) {
-    let minute: number | null = null;
-    if (kf.kind === "clock") minute = parseClock(kf.clock_time);
-    else if (kf.sun) minute = Math.round(solarTime(kf.sun, date, loc));
-    if (minute === null) continue;
-    minute = Math.max(0, Math.min(1439, minute));
-    let pinned = false;
-    const prev = placed[placed.length - 1];
-    if (prev && minute <= prev.minute && kf.kind === "solar") {
-      minute = Math.min(1439, prev.minute + 1);
-      pinned = true;
-    }
-    placed.push({ kf, minute, pinned });
+    const minute = kf.kind === "clock" ? parseClock(kf.clock_time) : kf.sun ? solarTime(kf.sun, date, loc) : null;
+    if (minute !== null) placed.push({ kf, minute, pinned: false });
   }
+  const upper: number[] = [];
+  let bound = 1440;
+  for (let i = placed.length - 1; i >= 0; i--) {
+    bound = placed[i].kf.kind === "clock" ? placed[i].minute : bound - 1;
+    upper[i] = bound;
+  }
+  let previous = -1;
+  placed.forEach((p, i) => {
+    if (p.kf.kind === "solar") {
+      const held = Math.min(Math.max(p.minute, previous + 1), upper[i]);
+      p.pinned = Math.abs(held - p.minute) > 1e-6;
+      p.minute = held;
+    }
+    previous = p.minute;
+  });
   return placed;
 }
 
@@ -206,19 +213,24 @@ interface Resolved {
   rgb: RGB | null;
 }
 
+/** What the light can show of a colour. */
+function limit(r: Resolved, caps: Capabilities): Resolved {
+  let { kelvin, rgb } = r;
+  const fit = (k: number) => Math.round(Math.min(Math.max(k, caps.min_kelvin ?? -Infinity), caps.max_kelvin ?? Infinity));
+  if (!caps.brightness || !(caps.color || caps.color_temp)) kelvin = rgb = null;
+  else if (rgb && !caps.color) [kelvin, rgb] = [fit(rgbToKelvin(rgb)), null];
+  else if (kelvin !== null && !caps.color_temp) [kelvin, rgb] = [null, kelvinToRgb(kelvin)];
+  else if (kelvin !== null) kelvin = fit(kelvin);
+  return { on: r.on, brightness: !caps.brightness && r.on ? 100 : r.brightness, kelvin, rgb };
+}
+
 function resolveSetting(group: LightGroup, sceneId: string, entityId: string, caps: Capabilities): Resolved {
   const scene = group.scenes[sceneId];
-  const d = scene?.default;
-  const o = scene?.lights[entityId];
-  const pick = <K extends keyof LightSetting>(k: K): LightSetting[K] | null => (o && o[k] !== null ? o[k] : d ? d[k] : null);
-  const colorFromOverride = !!o && (o.color_temp_kelvin !== null || o.rgb_color !== null);
-  let kelvin = colorFromOverride ? o!.color_temp_kelvin : (d?.color_temp_kelvin ?? null);
-  let rgb = colorFromOverride ? o!.rgb_color : (d?.rgb_color ?? null);
-  if (rgb && !caps.color) rgb = null;
-  if (kelvin !== null && !caps.color_temp) kelvin = null;
-  if (kelvin !== null) kelvin = Math.max(caps.min_kelvin ?? 2000, Math.min(caps.max_kelvin ?? 6500, kelvin));
-  const on = pick("on") ?? true;
-  return { on, brightness: on ? (pick("brightness") ?? 100) : 0, kelvin, rgb };
+  const own = scene.lights[entityId];
+  const colour = own && (own.color_temp_kelvin !== null || own.rgb_color !== null) ? own : scene.default;
+  const brightness = Math.min(Math.max(own?.brightness ?? scene.default?.brightness ?? 100, 0), 100);
+  const on = (own?.on ?? scene.default?.on) !== false && brightness > 0;
+  return limit({ on, brightness: on ? brightness : 0, kelvin: colour?.color_temp_kelvin ?? null, rgb: colour?.rgb_color ?? null }, caps);
 }
 
 function cubicBezier(x1: number, y1: number, x2: number, y2: number, x: number): number {
@@ -241,38 +253,32 @@ const PRESETS: Record<EasingPreset, [number, number, number, number]> = {
   ease_in_out: [0.42, 0, 0.58, 1],
 };
 
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+/** A light at or below this brightness is off. */
+const OFF_THRESHOLD = 0.05;
 
 function blend(a: Resolved, b: Resolved, t: number, caps: Capabilities): Resolved {
-  const brightness = lerp(a.brightness, b.brightness, t);
-  // A light that is off takes the other side's colour so it fades in/out in that colour.
-  const ca = a.on ? a : b;
-  const cb = b.on ? b : a;
+  const brightness = perceptualToBrightness(lerp(brightnessToPerceptual(a.brightness), brightnessToPerceptual(b.brightness), t));
+  const on = brightness > OFF_THRESHOLD;
+  // A side that is off or has no colour borrows the other side's.
+  const has = (r: Resolved) => r.on && (r.kelvin !== null || r.rgb !== null);
+  const ca = has(a) ? a : b;
+  const cb = has(b) ? b : a;
   let kelvin: number | null = null;
   let rgb: RGB | null = null;
-  if (ca.kelvin !== null && cb.kelvin !== null) kelvin = Math.round(lerp(ca.kelvin, cb.kelvin, t) / 10) * 10;
-  else if (ca.rgb && cb.rgb) rgb = ca.rgb.map((v, i) => Math.round(lerp(v, cb.rgb![i], t))) as RGB;
-  else if ((ca.rgb || ca.kelvin) && (cb.rgb || cb.kelvin) && caps.color) {
-    const ra = ca.rgb ?? kelvinToRgb(ca.kelvin!);
-    const rb = cb.rgb ?? kelvinToRgb(cb.kelvin!);
-    rgb = ra.map((v, i) => Math.round(lerp(v, rb[i], t))) as RGB;
-  } else {
-    const src = t < 0.5 ? ca : cb;
-    kelvin = src.kelvin;
-    rgb = src.rgb;
+  if (has(ca) && has(cb)) {
+    if (!ca.rgb && !cb.rgb) kelvin = Math.round(1e6 / lerp(1e6 / ca.kelvin!, 1e6 / cb.kelvin!, t));
+    else rgb = blendRgb(ca.rgb ?? kelvinToRgb(ca.kelvin!), cb.rgb ?? kelvinToRgb(cb.kelvin!), t);
   }
-  return { on: brightness > 0.05, brightness, kelvin, rgb };
+  return limit({ on, brightness: on ? brightness : 0, kelvin, rgb }, caps);
 }
 
 function toDisplay(r: Resolved): DisplaySetting {
-  const base = r.rgb ?? kelvinToRgb(r.kelvin ?? 2700);
-  const level = r.on ? Math.pow(r.brightness / 100, 0.55) : 0;
   return {
     on: r.on,
-    brightness: r.on ? Math.round(r.brightness * 10) / 10 : null,
-    color_temp_kelvin: r.on ? r.kelvin : null,
-    rgb_color: r.on ? r.rgb : null,
-    display_rgb: base.map((v) => Math.round(v * level)) as RGB,
+    brightness: r.brightness,
+    color_temp_kelvin: r.kelvin,
+    rgb_color: r.rgb,
+    display_rgb: displayRgb(r.on, r.brightness, r.kelvin, r.rgb),
   };
 }
 
@@ -297,7 +303,7 @@ export function evaluate(
     const span = yearlySpan(p.kf, year, loc) ?? [p.minute, p.minute];
     return {
       keyframe_id: p.kf.id,
-      at: formatClock(p.minute),
+      at: formatClock(Math.floor(p.minute + 1e-6)),
       pinned: p.pinned,
       span: { earliest: formatClock(span[0]), latest: formatClock(span[1]) },
     };
@@ -327,9 +333,9 @@ export function evaluate(
     let progress: number;
     if (tr.kind === "fade") {
       const start = Math.max(prevMinute, nextMinute - tr.fade_minutes);
-      progress = minute < start ? 0 : (minute - start) / Math.max(1, nextMinute - start);
+      progress = minute < start ? 0 : (minute - start) / (nextMinute - start || 1);
     } else {
-      progress = (minute - prevMinute) / Math.max(1, nextMinute - prevMinute);
+      progress = (minute - prevMinute) / (nextMinute - prevMinute || 1);
     }
     const cp = tr.easing.bezier ?? PRESETS[tr.easing.preset] ?? PRESETS.linear;
     const eased = cubicBezier(cp[0], cp[1], cp[2], cp[3], Math.max(0, Math.min(1, progress)));
@@ -343,150 +349,4 @@ export function evaluate(
     samples.push({ minute, lights });
   }
   return { keyframes, samples };
-}
-
-// --- validation ----------------------------------------------------------------------------------
-
-const WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-
-function issue(partial: Partial<ValidationIssue> & Pick<ValidationIssue, "code" | "message">): ValidationIssue {
-  return {
-    severity: "error",
-    group_id: null,
-    timeline_id: null,
-    keyframe_ids: [],
-    scene_id: null,
-    entity_id: null,
-    ...partial,
-  };
-}
-
-export function validate(
-  group: LightGroup,
-  otherGroups: LightGroup[],
-  loc: Location,
-  year: number,
-  capabilities: (entityId: string) => Capabilities,
-  lightName: (entityId: string) => string,
-): ValidationIssue[] {
-  const issues: ValidationIssue[] = [];
-  const g = group.id;
-  const timelines = Object.values(group.timelines);
-
-  if (!timelines.length) issues.push(issue({ code: "weekday_gap", message: "The Light Group has no Timeline.", group_id: g }));
-  const owners = new Map<number, Timeline[]>();
-  for (const t of timelines) for (const d of t.weekdays) owners.set(d, [...(owners.get(d) ?? []), t]);
-  const gaps = [0, 1, 2, 3, 4, 5, 6].filter((d) => !owners.has(d));
-  if (timelines.length && gaps.length) {
-    issues.push(
-      issue({
-        code: "weekday_gap",
-        message: `No Timeline is assigned to ${gaps.map((d) => WEEKDAY_NAMES[d]).join(", ")}.`,
-        group_id: g,
-      }),
-    );
-  }
-  for (const [d, ts] of owners) {
-    if (ts.length > 1) {
-      issues.push(
-        issue({
-          code: "weekday_overlap",
-          message: `${WEEKDAY_NAMES[d]} is assigned to more than one Timeline (${ts.map((t) => t.name).join(", ")}).`,
-          group_id: g,
-        }),
-      );
-    }
-  }
-
-  for (const t of timelines) {
-    if (!t.keyframes.length) {
-      issues.push(issue({ code: "no_keyframes", message: `Timeline “${t.name}” has no keyframes.`, group_id: g, timeline_id: t.id }));
-      continue;
-    }
-    const spans: ([number, number] | null)[] = [];
-    t.keyframes.forEach((kf, i) => {
-      const where = { group_id: g, timeline_id: t.id, keyframe_ids: [kf.id] };
-      if (!group.scenes[kf.scene_id]) {
-        issues.push(issue({ ...where, code: "unknown_scene", message: `Keyframe ${i + 1} in “${t.name}” uses a Scene that doesn’t exist.` }));
-      }
-      let invalid: string | null = null;
-      if (kf.kind === "clock" && !kf.clock_time) invalid = "has no time";
-      if (kf.kind === "solar") {
-        if (!kf.sun) invalid = "has no Sun Event";
-        else if (kf.sun.event === "elevation" && (kf.sun.elevation === null || !kf.sun.direction)) invalid = "needs an elevation and direction";
-        else if (kf.sun.compression < 0 || kf.sun.compression > 100) invalid = "has a Compression outside 0–100%";
-        else if (kf.sun.clamp) {
-          const lo = parseClock(kf.sun.clamp.earliest);
-          const hi = parseClock(kf.sun.clamp.latest);
-          if (lo !== null && hi !== null && lo > hi) invalid = "has a Clamp Window whose earliest time is after its latest";
-        }
-      }
-      if (invalid) issues.push(issue({ ...where, code: "invalid_keyframe", message: `Keyframe ${i + 1} in “${t.name}” ${invalid}.` }));
-      spans.push(invalid ? null : yearlySpan(kf, year, loc));
-    });
-    for (let i = 1; i < t.keyframes.length; i++) {
-      const a = spans[i - 1];
-      const b = spans[i];
-      if (!a || !b) continue;
-      const ids = [t.keyframes[i - 1].id, t.keyframes[i].id];
-      if (b[1] < a[0]) {
-        issues.push(
-          issue({
-            code: "order",
-            message: `Keyframes ${i} and ${i + 1} in “${t.name}” are out of order.`,
-            group_id: g,
-            timeline_id: t.id,
-            keyframe_ids: ids,
-          }),
-        );
-      } else if (b[0] <= a[1]) {
-        issues.push(
-          issue({
-            code: "overlap",
-            message: `The Yearly Spans of keyframes ${i} (${formatClock(a[0])}–${formatClock(a[1])}) and ${i + 1} (${formatClock(b[0])}–${formatClock(
-              b[1],
-            )}) in “${t.name}” overlap. Reduce Compression or add a Clamp Window.`,
-            group_id: g,
-            timeline_id: t.id,
-            keyframe_ids: ids,
-          }),
-        );
-      }
-    }
-  }
-
-  for (const scene of Object.values(group.scenes)) {
-    for (const [entityId, s] of Object.entries(scene.lights)) {
-      if (!group.lights.includes(entityId)) continue;
-      const caps = capabilities(entityId);
-      const what = s.rgb_color && !caps.color ? "a colour" : s.color_temp_kelvin !== null && !caps.color_temp ? "a colour temperature" : null;
-      if (what) {
-        issues.push(
-          issue({
-            code: "unsupported_setting",
-            severity: "warning",
-            message: `Scene “${scene.name}” gives ${lightName(entityId)} ${what}, which it doesn’t support; it will be ignored.`,
-            group_id: g,
-            scene_id: scene.id,
-            entity_id: entityId,
-          }),
-        );
-      }
-    }
-  }
-
-  for (const entityId of group.lights) {
-    const other = otherGroups.find((o) => o.id !== g && o.lights.includes(entityId));
-    if (other) {
-      issues.push(
-        issue({
-          code: "light_in_two_groups",
-          message: `${lightName(entityId)} is already in Light Group “${other.name}”.`,
-          group_id: g,
-          entity_id: entityId,
-        }),
-      );
-    }
-  }
-  return issues;
 }

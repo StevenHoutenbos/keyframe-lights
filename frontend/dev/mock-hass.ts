@@ -18,7 +18,8 @@ import type {
   Unsubscribe,
 } from "../src/types";
 import { NO_CAPABILITIES, nowInZone, weekdayOf } from "../src/util";
-import { EvaluationFailed, evaluate, resolveKeyframes, validate } from "./mock-engine";
+import { EvaluationFailed, evaluate, resolveKeyframes } from "../src/engine";
+import { validate } from "./mock-validate";
 import { LIGHTS, LOCATION, sampleConfig, sampleManualChanges } from "./sample-data";
 
 interface WsError {
@@ -33,6 +34,8 @@ export interface MockOptions {
   /** Extra latency per command in ms. */
   latency?: number;
   log?: boolean;
+  /** Start without Light Groups. */
+  empty?: boolean;
 }
 
 export function createMockHass(options: MockOptions = {}): HomeAssistant & { mock: MockBackend } {
@@ -42,6 +45,12 @@ export function createMockHass(options: MockOptions = {}): HomeAssistant & { moc
     locale: { language: navigator.language || "en" },
     themes: { darkMode: matchMedia("(prefers-color-scheme: dark)").matches },
     config: { time_zone: LOCATION.time_zone },
+    areas: { hallway: { area_id: "hallway", name: "Hallway" }, office: { area_id: "office", name: "Office" } },
+    devices: {},
+    entities: {
+      "light.hallway": { entity_id: "light.hallway", area_id: "hallway" },
+      "light.office_desk": { entity_id: "light.office_desk", area_id: "office" },
+    },
     connection: {
       sendMessagePromise: <T>(msg: Record<string, unknown>) => backend.handle(msg) as Promise<T>,
       subscribeMessage: <T>(cb: (ev: T) => void, msg: Record<string, unknown>) =>
@@ -52,7 +61,7 @@ export function createMockHass(options: MockOptions = {}): HomeAssistant & { moc
 }
 
 export class MockBackend {
-  config: Config = sampleConfig();
+  config: Config;
   private listeners = new Set<(ev: unknown) => void>();
   private timer?: number;
   /** Running Previews per Light Group (the mock only pretends to drive lights). */
@@ -62,10 +71,13 @@ export class MockBackend {
   /** Manual Holds: the record that put the group on Hold Group, and the held lights (Hold Light). */
   private groupHold = new Map<string, ManualChangeRecord>();
   private lightHolds = new Map<string, Map<string, ManualChangeRecord>>();
+  /** Timelines selected as the Active Timeline; missing = Automatic. */
+  private selected = new Map<string, string>();
   /** Last Manual Changes per Light Group, newest first. */
   private manualChanges = new Map<string, ManualChangeRecord[]>();
 
   constructor(private options: MockOptions) {
+    this.config = options.empty ? { version: 1, groups: {} } : sampleConfig();
     for (const l of LIGHTS) {
       const c = l.capabilities;
       this.states.set(l.entity_id, {
@@ -242,6 +254,17 @@ export class MockBackend {
         return {};
       }
 
+      case "keyframe_lights/timeline/select": {
+        const id = String(msg.group_id);
+        if (msg.timeline_id === null) this.selected.delete(id);
+        else if (this.config.groups[id]?.timelines[String(msg.timeline_id)]) this.selected.set(id, String(msg.timeline_id));
+        else throw wsError("not_found", `Unknown Timeline ${String(msg.timeline_id)}`);
+        this.groupHold.delete(id);
+        this.lightHolds.delete(id);
+        this.emitStatus();
+        return {};
+      }
+
       case "keyframe_lights/hold/release":
         this.releaseHold(String(msg.group_id), typeof msg.entity_id === "string" ? msg.entity_id : undefined);
         return {};
@@ -329,7 +352,9 @@ export class MockBackend {
     const wd = weekdayOf(now.date);
     const out: StatusMap = {};
     for (const group of Object.values(this.config.groups)) {
-      const timeline = Object.values(group.timelines).find((t) => t.weekdays.includes(wd)) ?? null;
+      const selected = this.selected.get(group.id) ?? null;
+      const timeline =
+        (selected ? group.timelines[selected] : Object.values(group.timelines).find((t) => t.weekdays.includes(wd))) ?? null;
       let prev: string | null = null;
       let next: string | null = null;
       if (timeline) {
@@ -346,6 +371,7 @@ export class MockBackend {
         displayed_brightness: isOn ? 62 : null,
         manual_hold: { group: this.groupHold.has(group.id), lights: [...(this.lightHolds.get(group.id)?.keys() ?? [])] },
         active_timeline_id: timeline?.id ?? null,
+        selected_timeline_id: selected,
         previous_keyframe_id: prev,
         next_keyframe_id: next,
         previewing: this.previews.has(group.id),

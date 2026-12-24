@@ -7,7 +7,7 @@ perceptual Blends and Fades, and a dimmer that works alongside it.
 Everything is set up in a **Keyframe Lights** sidebar panel. Each Light Group also gets a normal
 light entity (its Group Light), so wall switches, voice assistants and automations keep working.
 
-![The Timeline editor: keyframes over 24 hours and the resulting colour of each light](https://raw.githubusercontent.com/StevenHoutenbos/keyframe-lights/main/docs/images/timeline-editor.png)
+![A room in the panel: keyframes over 24 hours and the brightness and colour of each light](https://raw.githubusercontent.com/StevenHoutenbos/keyframe-lights/main/docs/images/timeline-editor.png)
 
 ## Install
 
@@ -34,27 +34,30 @@ configuration lives in Home Assistant's storage, so it is included in backups.
 
 The words below are the ones the panel uses.
 
-1. **Create a Light Group** (typically one room) and pick its lights. A light belongs to at most
-   one Light Group.
-2. **Make Scenes** in the group's scene library. A Scene gives each light a **Light Setting**:
-   brightness plus a colour temperature or a colour, limited to what that light supports. The
-   **Scene Default** applies to all lights at once and each light can override it. **Capture**
-   copies the lights' current state into a Scene.
-3. **Build a Timeline**: a 24-hour track of keyframes, each pointing at a Scene.
+1. **New Light Group**: pick a room, untick lights you don't want, and choose how the day should
+   feel. That gives you a complete Timeline to adjust. A light belongs to at most one Light Group.
+2. **Open the room** to edit it. The bars across the top are its **keyframes**; select one and drag
+   its lights to the brightness you want, or tap a light's dot for its colour. That look is the
+   keyframe's **Scene**. Several keyframes can use the same Scene, and **Show on lights** (the bulb)
+   shows it on the real lights while you work. The menu next to the Scene's name uses another Scene
+   or copies what the lights show now.
+3. **Drag a keyframe** to move it, or choose what it follows:
    - A **Clock Keyframe** sits at a fixed time of day.
    - A **Solar Keyframe** follows a **Sun Event** (dawn, sunrise, solar noon, sunset, dusk or a
      chosen sun elevation) with an optional offset. **Compression** (0–100 %) scales how much its
-     time moves through the year (100 % follows the sun, 0 % is a fixed time), and an optional
-     **Clamp Window** bounds it.
+     time moves through the year (100 % follows the sun, 0 % is a fixed time); the chart shows the
+     result for the whole year. An optional **Clamp Window** bounds it.
    - Each keyframe's **Transition** is a **Blend** (moves across the whole gap from the previous
      keyframe) or a **Fade** (holds, then changes over a few minutes ending at the keyframe), with
-     an **Easing Curve**.
-   - The shaded **Yearly Span** behind each keyframe shows where it can fall across the year. Spans
-     must not overlap, so keyframes keep the same order every day. The editor blocks saving until
-     they don't. Use the date slider and the colour strips to check any day of the year.
-   - Give a group several Timelines (e.g. weekdays and weekend). Every day of the week is covered by
-     exactly one.
-4. **Save**. The Timeline now drives the lights whenever the Group Light is on.
+     an **Easing Curve** under More.
+   - The times a keyframe can have through the year (its **Yearly Span**) must not overlap those of
+     its neighbours. The room says so when they do, and **Keep them apart** fixes it.
+4. **Days**: give a room several Timelines (e.g. weekdays and weekend). Every day of the week is
+   covered by exactly one.
+5. **Whole house** shows every room on one day. Select a keyframe there to move or dim it together
+   with the same keyframe in other rooms.
+6. **Save**. Nothing changes before that, and Undo takes back one step at a time. **Play day** runs
+   the day on the room's real lights in a minute.
 
 ### Everyday control
 
@@ -72,8 +75,8 @@ The words below are the ones the panel uses.
   Manual Hold ends at the next Dimmer Reset or any adjustment of the Group Light. A light that goes
   unavailable (e.g. switched off at the wall) is not a Manual Change; it rejoins the Timeline when
   it returns.
-- **Back to the Timeline after** (per group, minutes, next to the Hold Policy; `0` = never, the
-  default; `1` to `1440`): a Manual Hold also ends by itself that long after it started. Each
+- **Then go back to the Timeline** (per group, next to the Hold Policy; never by itself by default,
+  or after 30 minutes to 8 hours): a Manual Hold also ends by itself that long after it started. Each
   further change to the held light (or, under Hold Group, to any member) restarts the clock, as
   it is still being adjusted. The lights then crossfade back to the Timeline over 4 s. Not used
   under Enforce. A Scene Override pauses the clock, and holds that come back after it get a fresh
