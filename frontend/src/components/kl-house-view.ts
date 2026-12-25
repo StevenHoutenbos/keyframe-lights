@@ -62,10 +62,10 @@ export class KlHouseView extends StoreElement {
       .head { display: flex; align-items: center; gap: 4px; }
       .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 14px 24px; align-items: end; }
       .n .fields { grid-template-columns: minmax(0, 1fr); }
-      .looks { display: flex; gap: 8px; }
-      .looks button { color: var(--kl-text); }
+      .looks { display: flex; flex-wrap: wrap; gap: 8px; }
+      .looks .segmented { flex: 1 0 auto; }
+      .looks button { color: var(--kl-text); padding: 0 8px; }
       .looks button:active { background: var(--fill-2); }
-      .n .looks .segmented { flex: 1; }
       .n .looks button { padding: 0 6px; }
       .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
       .chip { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px 0 8px; border-radius: 16px; border: 0; background: var(--fill); color: var(--kl-text-2); cursor: pointer; }
