@@ -1,8 +1,9 @@
 import "../src/keyframe-lights-panel";
+import { store } from "../src/store";
 import { createMockHass } from "./mock-hass";
 
 const params = new URLSearchParams(location.search);
-const hass = createMockHass({ latency: Number(params.get("latency") ?? 120), log: params.has("log") });
+const hass = createMockHass({ latency: Number(params.get("latency") ?? 120), log: params.has("log"), empty: params.has("empty") });
 
 const root = document.documentElement;
 const themeBtn = document.getElementById("theme") as HTMLButtonElement;
@@ -45,5 +46,5 @@ panel.addEventListener("hass-more-info", (ev) => {
 
 document.getElementById("root")!.append(panel);
 
-// Handy in the console: window.mock.emitStatus(), window.mock.config
-(window as unknown as { mock: unknown }).mock = hass.mock;
+// Handy in the console: window.mock.emitStatus(), window.mock.config, window.store
+Object.assign(window, { mock: hass.mock, store });

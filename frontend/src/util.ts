@@ -1,3 +1,4 @@
+import { kelvinToRgb } from "./color";
 import type {
   Capabilities,
   EasingPreset,
@@ -188,24 +189,6 @@ export function hexToRgb(hex: string): RGB {
 }
 
 /** Approximate sRGB of a black-body colour temperature (Tanner Helland). */
-export function kelvinToRgb(kelvin: number): RGB {
-  const t = Math.max(1000, Math.min(40000, kelvin)) / 100;
-  let r: number;
-  let g: number;
-  let b: number;
-  if (t <= 66) {
-    r = 255;
-    g = 99.4708025861 * Math.log(t) - 161.1195681661;
-    b = t <= 19 ? 0 : 138.5177312231 * Math.log(t - 10) - 305.0447927307;
-  } else {
-    r = 329.698727446 * Math.pow(t - 60, -0.1332047592);
-    g = 288.1221695283 * Math.pow(t - 60, -0.0755148492);
-    b = 255;
-  }
-  const c = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
-  return [c(r), c(g), c(b)];
-}
-
 export const cssRgb = (rgb: RGB) => `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
 
 // --- scenes & capabilities ---------------------------------------------------------
@@ -325,30 +308,4 @@ export const hasErrors = (issues: ValidationIssue[]) => issues.some(isError);
 /** customElements.define that tolerates the bundle being loaded twice. */
 export function define(name: string, ctor: CustomElementConstructor) {
   if (!customElements.get(name)) customElements.define(name, ctor);
-}
-
-export interface ConfirmOptions {
-  heading: string;
-  message: string;
-  confirmLabel?: string;
-  cancelLabel?: string;
-  danger?: boolean;
-}
-
-export interface ConfirmRequest extends ConfirmOptions {
-  resolve: (ok: boolean) => void;
-}
-
-/** Ask the panel root to show its in-panel confirm dialog (no browser dialogs). */
-export function askConfirm(el: EventTarget, options: ConfirmOptions): Promise<boolean> {
-  return new Promise((resolve) => fire<ConfirmRequest>(el, "kl-confirm", { ...options, resolve }));
-}
-
-export interface ToastDetail {
-  message: string;
-  kind: "info" | "error";
-}
-
-export function toast(el: EventTarget, message: string, kind: ToastDetail["kind"] = "info") {
-  fire<ToastDetail>(el, "kl-toast", { message, kind });
 }

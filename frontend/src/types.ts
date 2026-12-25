@@ -285,6 +285,9 @@ export interface HomeAssistant {
   locale?: { language?: string; time_format?: string };
   themes?: { darkMode?: boolean };
   config?: { time_zone?: string };
+  areas?: Record<string, { area_id: string; name: string }>;
+  devices?: Record<string, { area_id?: string | null }>;
+  entities?: Record<string, { entity_id: string; area_id?: string | null; device_id?: string | null }>;
 }
 
 export interface PanelRoute {

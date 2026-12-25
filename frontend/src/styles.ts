@@ -348,4 +348,75 @@ export const sharedStyles = css`
     clip: rect(0 0 0 0);
     white-space: nowrap;
   }
+
+  /* --- one look for every control ---
+   * Every control is 40 px high with one radius, and neutral by default. The accent colour only marks what is
+   * selected, the one main action and text links; the lights supply the rest of the colour. */
+  :host {
+    --r: 10px;
+    --fill: color-mix(in srgb, var(--kl-text) 7%, transparent);
+    --fill-2: color-mix(in srgb, var(--kl-text) 13%, transparent);
+    /* The theme's accent, deep enough for white text; and mixed with the text colour, so links read on any theme. */
+    --accent: color-mix(in srgb, var(--kl-primary) 72%, black);
+    --link: color-mix(in srgb, var(--kl-primary) 65%, var(--kl-text));
+    --tint: color-mix(in srgb, var(--kl-primary) 16%, transparent);
+    --night: #17161a;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button, select, a, input { touch-action: manipulation; }
+  h2 { font-size: 20px; }
+  h2, h3 { text-wrap: balance; }
+  .card { padding: 20px; }
+  .ellipsis { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .btn { min-height: 40px; border: 0; border-radius: var(--r); background: var(--fill); color: var(--kl-text); }
+  .btn:hover:not(:disabled) { background: var(--fill-2); }
+  .btn[aria-pressed="true"], .btn[aria-expanded="true"] { background: var(--tint); }
+  .btn.primary { background: var(--accent); color: #fff; }
+  .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, black); }
+  .btn.danger.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--kl-error) 85%, black); }
+  .icon-btn { border-radius: var(--r); color: var(--kl-text-2); transition: background-color 0.15s; }
+  .icon-btn:hover:not(:disabled) { background: var(--fill); color: var(--kl-text); }
+  .icon-btn[aria-pressed="true"] { background: var(--tint); color: var(--kl-text); }
+  .icon-btn.danger:hover:not(:disabled) { color: var(--kl-error); }
+  .link { border: 0; background: none; padding: 4px 0; color: var(--link); font-weight: 500; cursor: pointer; }
+  .link:hover { text-decoration: underline; }
+
+  .segmented { border: 0; border-radius: var(--r); background: var(--fill); padding: 3px; gap: 2px; flex-wrap: nowrap; }
+  .segmented button { flex: 1; border: 0; border-radius: 7px; min-height: 34px; padding: 0 14px; white-space: nowrap; color: var(--kl-text-2); transition: background-color 0.15s; }
+  .segmented button:hover { color: var(--kl-text); }
+  .segmented button[aria-pressed="true"] { background: color-mix(in srgb, white 14%, var(--kl-card)); color: var(--kl-text); box-shadow: 0 1px 3px rgb(0 0 0 / 0.2); }
+
+  .field, label.field { gap: 6px; }
+  input[type="number"] { appearance: textfield; font-variant-numeric: tabular-nums; }
+  input[type="number"]::-webkit-inner-spin-button { appearance: none; }
+  input[type="text"], input[type="number"], input[type="time"], select { background-color: var(--fill); border: 0; border-radius: var(--r); padding: 0 12px; height: 40px; }
+  input[type="text"]:hover, input[type="number"]:hover, input[type="time"]:hover, select:hover { background-color: var(--fill-2); }
+  input:focus, select:focus { border: 0; }
+  input:focus-visible, select:focus-visible { outline: 2px solid var(--kl-primary); outline-offset: 1px; }
+  /* Safari on iPhone sizes its own time control past the field; without its appearance it behaves like the others. */
+  input[type="time"] { appearance: none; -webkit-appearance: none; box-sizing: border-box; display: inline-flex; align-items: center; max-width: 100%; color-scheme: inherit; font-variant-numeric: tabular-nums; }
+  input[type="time"]::-webkit-date-and-time-value { text-align: left; margin: 0; }
+  /* Below 16px, Safari on iPhone zooms the page in when a field gets focus. */
+  @media (pointer: coarse) { input[type="text"], input[type="number"], input[type="time"], select { font-size: 16px; } }
+  input[type="time"]::-webkit-calendar-picker-indicator { opacity: 0.5; margin-inline-start: 0; }
+  select {
+    appearance: none; padding-right: 32px; text-overflow: ellipsis;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23888' stroke-width='2'%3E%3Cpath d='M1 1l5 5 5-5'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 12px center;
+  }
+  option { background: var(--kl-card); color: var(--kl-text); }
+  input[type="range"] { appearance: none; height: 24px; margin: 0; background: linear-gradient(var(--fill-2), var(--fill-2)) center / 100% 4px no-repeat; }
+  input[type="range"]::-webkit-slider-thumb { appearance: none; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); border: 3px solid var(--kl-card); box-shadow: 0 0 0 1px var(--fill-2); }
+  input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); border: 3px solid var(--kl-card); }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+  .pill, .pt { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+  /* Held by a finger: lifted, with its time above the fingertip. */
+  .pill.held { z-index: 3; box-shadow: 0 0 0 4px var(--tint), 0 6px 16px rgb(0 0 0 / 0.35); }
+  .pill.held::before { content: attr(data-time); position: absolute; bottom: calc(100% + 14px); left: 50%; transform: translateX(-50%); padding: 6px 12px; border-radius: var(--r); background: var(--accent); color: #fff; font-size: 18px; font-weight: 500; line-height: 1.2; font-variant-numeric: tabular-nums; pointer-events: none; }
+  .issue { border-radius: var(--r); padding: 8px 8px 8px 14px; align-items: center; font-size: 14px; }
+
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+  .rise { animation: rise 0.18s ease-out; }
+  @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
 `;
